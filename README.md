@@ -30,14 +30,19 @@ Roundworks skips the panorama. It reads both fisheye images straight from the `.
 
 ## Installation
 
-Download `roundworks-<version>.zip` from the [latest release](https://github.com/Detalo/roundworks-360-splat-prep/releases/latest) (under **Assets**), unzip it, then double-click:
+**macOS:** paste this into Terminal. It downloads the latest release, checks it, puts it in `~/Roundworks` and starts it:
 
-- **Windows:** `Start Roundworks.bat`
-- **macOS:** `Start Roundworks.command` (the first time: right-click → Open)
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Detalo/roundworks-360-splat-prep/main/scripts/install-mac.sh)"
+```
+
+Or download `roundworks-<version>.zip` from the [latest release](https://github.com/Detalo/roundworks-360-splat-prep/releases/latest) (under **Assets**), unzip it and double-click `Start Roundworks.command`. macOS then says it could not check the file for malware, because the script is not notarised by Apple: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** (only needed once).
+
+**Windows:** download the zip from the [latest release](https://github.com/Detalo/roundworks-360-splat-prep/releases/latest), unzip it and double-click `Start Roundworks.bat`.
 
 The first start installs everything that is missing (Python, FFmpeg, COLMAP, Brush) and opens the app at `http://127.0.0.1:8790/`. Step-by-step guide: [INSTALLATION.md](INSTALLATION.md).
 
-**Updates:** download the newer release and unzip it over the old folder. Settings, projects and the installed programs are kept.
+**Updates:** run the Terminal command again (macOS), or download the newer release and unzip it over the old folder. Settings, projects and the installed programs are kept.
 
 ## Tips
 

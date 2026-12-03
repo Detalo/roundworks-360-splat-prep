@@ -29,10 +29,24 @@ On Windows the programs go to `%LOCALAPPDATA%\OSV2Splat\tools`, on the Mac (exce
 
 ## macOS
 
+**With Terminal (simplest):** open Terminal (Applications → Utilities) and paste:
+
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Detalo/roundworks-360-splat-prep/main/scripts/install-mac.sh)"
+```
+
+It downloads the latest release, checks it against the checksum GitHub publishes, unpacks it to `~/Roundworks` and starts it in the same window. macOS asks no questions, because files fetched this way are not flagged as downloaded from the internet. Running the command again updates an existing installation; settings, the Python environment and projects are kept. To install somewhere else, put `ROUNDWORKS_DIR=/path/to/folder` in front of the command.
+
+**With the zip:**
+
 1. Download `roundworks-<version>.zip` from the [latest release](https://github.com/Detalo/roundworks-360-splat-prep/releases/latest) (under **Assets**), unzip it and put the folder anywhere, e.g. in `Documents`.
-2. In Finder, **right-click `Start Roundworks.command` → Open → Open**. This is only needed the first time, because macOS otherwise blocks scripts from the internet.
-3. A Terminal window shows the setup (a few minutes the first time). Then the tool opens in your browser at `http://127.0.0.1:8790/`.
-4. Keep the Terminal window open while you work. Quit with **Ctrl+C** or by closing the window.
+2. Double-click `Start Roundworks.command`. macOS says *"Apple could not verify 'Start Roundworks.command' is free of malware"*, because the script is not notarised by Apple. Click **Done**.
+3. Open **System Settings → Privacy & Security**, scroll down to *"Start Roundworks.command" was blocked* and click **Open Anyway**, then confirm with your password or Touch ID. This is only needed once. (On macOS 14 and older, right-click the file → **Open** → **Open** does the same.)
+
+**Then, both ways:**
+
+1. A Terminal window shows the setup (a few minutes the first time). Then the tool opens in your browser at `http://127.0.0.1:8790/`.
+2. Keep the Terminal window open while you work. Quit with **Ctrl+C** or by closing the window.
 
 After that, a double-click on `Start Roundworks.command` is enough.
 

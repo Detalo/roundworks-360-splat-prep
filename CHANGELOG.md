@@ -15,6 +15,10 @@ Test version on the `beta/pose-check` branch. Feedback welcome in Discussions or
 - The check can be switched off: **COLMAP → Check the camera path**, or `--no-pose-check`.
 - The **Run log** button stands out more and counts new messages while the log is closed;
   it turns red when one of them is an error.
+- **macOS install from Terminal:** one command downloads the latest release, checks its checksum,
+  unpacks it to `~/Roundworks` and starts it, without the macOS malware warning
+  (`scripts/install-mac.sh`). The zip instructions now describe *Open Anyway* in System Settings,
+  as right-click → Open no longer works from macOS 15 on.
 - Existing projects can be checked from the command line: `python -m osv2splat.posecheck PROJECT`
   (`--dry-run` only reports).
 

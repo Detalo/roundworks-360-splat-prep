@@ -1,5 +1,6 @@
 #!/bin/bash
-# macOS launcher: double-click in Finder (first time: right-click > Open).
+# macOS launcher: double-click in Finder. Downloaded as a zip, macOS blocks it the first time:
+# System Settings > Privacy & Security > Open Anyway. scripts/install-mac.sh avoids that.
 # First start: sets up Python (via Homebrew if needed), then installs missing programs
 # (ffmpeg, COLMAP, Brush). Later starts only check and start the app.
 cd "$(dirname "$0")" || exit 1
