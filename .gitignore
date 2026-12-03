@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+dist/
+.DS_Store
+
+# Never upload secrets (.env files, keys); templates are allowed
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Brush/burn autotune cache, written into the working directory
+target/
+
+# Python environment created by the start scripts
+.venv/
+

@@ -1,0 +1,420 @@
+"""Video -> sharp frames -> pinhole views + masks, written into the project folder.
+
+- ffmpeg decodes both lenses side by side (hstack) and pipes raw BGR frames
+- keyframe mode: only the keyframes are decoded (fast, no choice)
+- every-frame mode: sharpest of N candidates per output frame (Laplacian variance)
+- each frame: brightness tables, then one remap per view, written by a thread pool
+"""
+from __future__ import annotations
+
+import functools
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import geometry as g
+from .tools import imwrite, tool_path
+
+
+MIN_FRAMES = 3  # COLMAP's global mapper discards models with fewer registered frames
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _ff_escape(path: str) -> str:
+    """- path quoted for an ffmpeg filter argument"""
+    p = str(Path(path).resolve()).replace("\\", "/")
+    return p.replace(":", "\\:").replace("'", "\\'")
+
+
+def ffmpeg_cmd(info, start, end, rate, lut=None, decoder="cpu", scale=None, frames=None, keyframes=False):
+    """- ffmpeg command that pipes raw BGR frames: both lenses side by side, or the plain video
+    - decoder: key of gpu.DECODERS; scale: output size (previews); keyframes: decode only those"""
+    from .gpu import DECODERS, lens_chain
+    fps = f"fps={rate:.6f}," if rate else ""
+    if info.kind == "video":
+        chain = lens_chain(decoder, info.lenses[0].stream, fps, info.bit_depth)
+        if scale:
+            chain += f",scale={scale[0]}:{scale[1]}"
+    else:
+        l0, l1 = info.lenses
+        # scaled grabs (previews): scale each lens first, so hstack and the LUT work on the small image
+        # (thumbs of 132 s 8K with DJI's LUT: 37 s -> 6.5 s; differences of a few levels, previews only)
+        per_lens = f",scale={scale[0] // 2}:{scale[1]}" if scale else ""
+        chain = (f"{lens_chain(decoder, l0.stream, fps, info.bit_depth)}{per_lens}[a];"
+                 f"{lens_chain(decoder, l1.stream, fps, info.bit_depth)}{per_lens}[b];"
+                 "[a][b]hstack=inputs=2")
+    if lut:
+        chain += f",lut3d=file='{_ff_escape(lut)}'"
+    chain += ",format=bgr24"
+    cmd = [tool_path("ffmpeg"), "-v", "error", "-nostdin"]
+    if keyframes:
+        # decode only the keyframes: every other frame depends on its predecessors, so skipping
+        # them avoids decoding the whole video (about 10x faster on the Osmo 360's 1 s GOP)
+        cmd += ["-skip_frame", "nokey"]
+    cmd += DECODERS.get(decoder, DECODERS["cpu"])[0]
+    if frames == 1:
+        cmd += ["-threads", "1"]  # frame threading only delays a single frame (~0.3 s per preview)
+    if start:
+        cmd += ["-ss", f"{start:.3f}"]
+    cmd += ["-i", info.path]
+    if end:
+        cmd += ["-t", f"{max(0.01, end - (start or 0)):.3f}"]
+    cmd += ["-filter_complex", chain, "-an", "-sn", "-dn"]
+    if keyframes:
+        cmd += ["-fps_mode", "passthrough"]  # otherwise ffmpeg repeats frames to fill the gaps
+    if frames:
+        cmd += ["-frames:v", str(frames)]
+    cmd += ["-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+    return cmd
+
+
+def frame_size(info, scale=None):
+    """- (w, h) of the frames ffmpeg_cmd pipes"""
+    if scale:
+        return scale
+    L = info.lenses[0]
+    return (L.width, L.height) if info.kind == "video" else (L.width * 2, L.height)
+
+
+def grab_frame(info, t, lut=None, scale=None):
+    """- one BGR frame at time t; falls back to the CPU decoder"""
+    from .gpu import pick_decoder
+    w, h = frame_size(info, scale)
+    best = pick_decoder(info)
+    for dec in dict.fromkeys([best, "cpu"]):
+        cmd = ffmpeg_cmd(info, t, None, None, lut, decoder=dec, scale=scale, frames=1)
+        res = subprocess.run(cmd, capture_output=True)
+        if res.returncode == 0 and len(res.stdout) >= w * h * 3:
+            return np.frombuffer(res.stdout[: w * h * 3], np.uint8).reshape(h, w, 3).copy()
+    raise RuntimeError("ffmpeg could not read a frame: " + res.stderr.decode(errors="ignore")[-400:])
+
+
+def frame_plan(info, opts):
+    """- how frames are taken: keyframes (times, step) or every frame, plus the expected count
+    - auto: keyframes while the wanted rate is at most the keyframe rate (~10x faster)"""
+    from .osv import keyframe_interval
+    start = min(max(0.0, float(opts.get("start") or 0)), info.duration)
+    end = min(max(start, float(opts.get("end") or info.duration)), info.duration)
+    fps = float(opts.get("fps") or 1)
+    source = opts.get("frame_source") or "auto"
+    kfi = keyframe_interval(info)
+    # relative tolerance: 23.976 fps footage has keyframes every 2.002 s, so 0.5 fps must still count
+    use_kf = kfi is not None and (source == "keyframes" or (source == "auto" and fps <= 1.01 / kfi))
+    if use_kf:
+        step = max(1, round((1 / kfi) / fps))
+        times = [t for t in info.keyframes if start - 1e-6 <= t < end][::step]
+        return {"mode": "keyframes", "times": times, "step": step, "count": len(times),
+                "rate": round(1 / (kfi * step), 3)}
+    return {"mode": "every", "times": None, "step": None, "count": int(max(0.0, end - start) * fps), "rate": fps}
+
+
+@functools.lru_cache(maxsize=4)
+def _centre_disc(h):
+    """- central part of a fisheye circle of size h (its rim is always soft)"""
+    yy, xx = np.mgrid[:h, :h]
+    return ((xx - h / 2) ** 2 + (yy - h / 2) ** 2) < (0.38 * h) ** 2
+
+
+def sharpness(frame, info, lenses=(0, 1)):
+    """- Laplacian variance on a 1/8 copy; for fisheyes only the centre of each used lens"""
+    small = cv2.resize(frame, (frame.shape[1] // 8, frame.shape[0] // 8), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    if info.kind == "video":
+        return float(cv2.Laplacian(gray, cv2.CV_32F).var())
+    h = gray.shape[0]
+    disc = _centre_disc(h)
+    lap = cv2.Laplacian(gray, cv2.CV_32F)
+    return float(sum(lap[:, li * h:(li + 1) * h][disc].var() for li in lenses))
+
+
+_maps_cache = {"key": None, "maps": None}
+
+
+class PlainView:
+    """The one "view" of an ordinary video.
+    - frame scaled so its long side is at most `size`
+    - mask cut out of the letterboxed preview
+    - same interface as geometry.ViewMaps
+    """
+
+    def __init__(self, info, size, eq_mask=None):
+        w, h = info.lenses[0].width, info.lenses[0].height
+        s = min(1.0, size / max(w, h))
+        self.out = (max(2, int(round(w * s))), max(2, int(round(h * s))))
+        # yaw/pitch/fov are only stored in views.json; COLMAP solves the real intrinsics
+        self.view = g.View("cam", 0, 0.0, 0.0, 60.0, max(self.out))
+        mask = np.full(self.out[::-1], 255, np.uint8)
+        if eq_mask is not None:
+            x0, y0, bw, bh = g.fit_box(w, h, eq_mask.shape[1], eq_mask.shape[0])
+            mask = cv2.resize(eq_mask[y0:y0 + bh, x0:x0 + bw], self.out, interpolation=cv2.INTER_NEAREST)
+            mask = cv2.erode(mask, np.ones((5, 5), np.uint8))
+        self.mask = mask
+        self.keep_fraction = float((mask > 0).mean())
+
+    def render(self, frame_bgr, table=None):
+        img = frame_bgr if frame_bgr.shape[1::-1] == self.out else cv2.resize(frame_bgr, self.out, interpolation=cv2.INTER_AREA)
+        if table is not None:
+            img = cv2.LUT(img, table)
+        img = img.copy() if img is frame_bgr else img
+        img[self.mask == 0] = 0
+        return img
+
+
+def plan_views(info, opts, eq_mask):
+    """- (views to write, names of views dropped because they are mostly masked)"""
+    if info.kind == "video":
+        v = PlainView(info, int(opts["size"]), eq_mask)
+        return ([v], []) if v.keep_fraction >= opts.get("min_keep", 0.3) else ([], ["cam"])
+    views = g.make_views(opts["preset"], int(opts["size"]), g.lens_indices(opts.get("lenses")))
+    circle = opts.get("circle", g.DEFAULT_CIRCLE)
+    # Re-running with the same views, lenses and mask reuses the remap tables (seconds saved
+    # per run in the app). Only the last set is kept: 10 views at 1600 px are ~150 MB.
+    key = (tuple((v.name, v.yaw, v.pitch, v.fov, v.size) for v in views), circle,
+           tuple((L.fx, L.fy, L.cx, L.cy, tuple(L.k), L.width) for L in info.lenses),
+           hashlib.sha1(eq_mask.tobytes()).hexdigest() if eq_mask is not None else None)
+    if _maps_cache["key"] == key:
+        maps = _maps_cache["maps"]
+    else:
+        maps = []
+        for v in views:
+            lens = info.lenses[v.lens]
+            maps.append(g.ViewMaps(v, lens, g.theta_max(lens, circle), eq_mask))
+        _maps_cache.update(key=key, maps=maps)
+    keep = [m for m in maps if m.keep_fraction >= opts.get("min_keep", 0.3)]
+    dropped = [m.view.name for m in maps if m.keep_fraction < opts.get("min_keep", 0.3)]
+    return keep, dropped
+
+
+def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: threading.Event):
+    """- extract the frames of one run into the project folder (layout below)
+    - writes colmap/views.json and colmap/image_list.txt for the COLMAP stage"""
+    start = min(max(0.0, float(opts.get("start") or 0)), info.duration)
+    end = min(max(start, float(opts.get("end") or info.duration)), info.duration)
+    out_fps = float(opts["fps"])
+    fplan = frame_plan(info, opts)
+    kf_mode = fplan["mode"] == "keyframes"
+    if kf_mode:
+        kf_times = [t for t in info.keyframes if start - 1e-6 <= t < end]
+        kf_step = fplan["step"]
+        cand, rate = 1, None
+        expected = fplan["count"]
+        log(f"Frames: keyframes only, {fplan['rate']:g} per second (fast; no sharpest-of choice).")
+    else:
+        cand = max(1, int(opts.get("candidates", 3)))
+        rate = min(info.fps, out_fps * cand)
+        cand = max(1, int(round(rate / out_fps)))
+        expected = int((end - start) * out_fps)
+        log(f"Frames: every frame decoded, sharpest of {cand} per output frame.")
+    if expected < MIN_FRAMES:
+        raise RuntimeError(f"Only {expected} frame(s) in this time range. COLMAP needs at least {MIN_FRAMES}, "
+                           f"better 10 or more: choose a longer range or more frames per second.")
+    quality = int(opts.get("jpeg_quality", 95))
+
+    maps, dropped = plan_views(info, opts, eq_mask)
+    if not maps:
+        raise RuntimeError("Every view is almost fully masked. Make the mask smaller.")
+    log(f"{len(maps)} views per frame: {', '.join(m.view.name for m in maps)}")
+    if dropped:
+        log(f"Skipped because mostly masked: {', '.join(dropped)}")
+
+    # Layout (names are unique across views, e.g. L0_C/L0_C_f00001.jpg):
+    #   images/<view>/<view>_fNNNNN.jpg          the images
+    #   images/masks/<view>_fNNNNN.png           masks where Brush looks (next to the view folders)
+    #   masks/<view>/<view>_fNNNNN.png           same masks in the usual COLMAP-dataset place
+    #   colmap/masks/<view>/<view>_fNNNNN.jpg.png  masks for COLMAP's feature extraction
+    #   colmap/image_list.txt                    keeps COLMAP away from images/masks
+    img_dir = project / "images"
+    msk_dir = project / "masks"
+    cmsk_dir = project / "colmap" / "masks"
+    brush_dir = img_dir / "masks"
+    # remove the output of an earlier extraction so old frames and views don't linger
+    for d in (img_dir, msk_dir, cmsk_dir):
+        if d.exists():
+            shutil.rmtree(d)
+    brush_dir.mkdir(parents=True, exist_ok=True)
+    for m in maps:
+        for d in (img_dir, msk_dir, cmsk_dir):
+            (d / m.view.name).mkdir(parents=True, exist_ok=True)
+    mask_png = {m.view.name: cv2.imencode(".png", m.mask)[1].tobytes() for m in maps}
+
+    # brightness: even out exposure over time, match back lens to front lens
+    from .osv import read_exposure
+    from .tone import ExposureLeveler, LensMatcher, make_table
+    from .luts import resolve as resolve_colour
+    lut_path, curve = resolve_colour(opts, log)
+    lut_applied = curve == "gamma"  # finished Rec.709-like colours (LUT applied or normal profile)
+    colour = opts.get("colour") or ("custom" if opts.get("lut") else "dlog")
+    if colour == "dji" and not lut_path:
+        log("Colour: D-Log M kept flat, because DJI's LUT is not available.")
+    else:
+        log({"dji": "Colour: D-Log M converted with DJI's Osmo 360 LUT.",
+             "normal": "Colour: normal profile, no conversion.",
+             "custom": f"Colour: own LUT {Path(lut_path).name if lut_path else '(none chosen)'}.",
+             "dlog": "Colour: D-Log M kept flat."}.get(colour, ""))
+    leveler = None
+    if opts.get("match_exposure", True):
+        expo = read_exposure(info)
+        if expo is None:
+            log("Exposure correction off: no ISO/shutter data found in this file.")
+        else:
+            leveler = ExposureLeveler(expo, info.fps, start, end, float(opts.get("max_stops", 2.0)))
+            lo, hi = leveler.spread(start, end)
+            log(f"Exposure varies from {lo:+.1f} to {hi:+.1f} stops around the median in this range; "
+                f"evening out, at most ±{leveler.max:.1f} stops.")
+    video = info.kind == "video"
+    lenses = (0,) if video else g.lens_indices(opts.get("lenses"))
+    if video:
+        log("Plain video: one camera, COLMAP will estimate its lens.")
+    elif len(lenses) == 1:
+        log(f"Only the {'front' if lenses[0] == 0 else 'back'} lens is used.")
+    # matching the back lens to the front only matters when both end up in the images
+    matcher = (LensMatcher(info, eq_mask, lut_applied)
+               if opts.get("match_lenses", True) and len(lenses) == 2 else None)
+    if matcher is not None and not matcher.ok:
+        log("Lens matching off: the mask covers the strip both lenses see.")
+        matcher = None
+
+    w, h = frame_size(info)
+    fsize = w * h * 3
+    # remap, LUT and JPEG encoding release the GIL, so writing scales with the cores; each task
+    # holds one full side-by-side frame (~88 MB), so at most 6 are in flight
+    pool = ThreadPoolExecutor(max_workers=max(2, min(6, os.cpu_count() or 4)))
+    pending = []
+    frames_meta = []
+
+    def write(idx, frame, tables):
+        for m in maps:
+            v = m.view.name
+            name = f"{v}_f{idx:05d}"
+            img = m.render(frame, tables[m.view.lens] if tables else None)
+            imwrite(img_dir / v / f"{name}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+            png = mask_png[v]
+            for path in (msk_dir / v / f"{name}.png", cmsk_dir / v / f"{name}.jpg.png", brush_dir / f"{name}.png"):
+                with open(path, "wb") as f:
+                    f.write(png)
+
+    def run(decoder):
+        cmd = ffmpeg_cmd(info, start, end, rate, lut_path, decoder=decoder, keyframes=kf_mode)
+        log("ffmpeg " + " ".join(cmd[1:]))
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        n = 0
+        best = None
+        out_idx = 0
+        buf = bytearray(fsize)
+        try:
+            while True:
+                if cancel.is_set():
+                    raise Cancelled()
+                view = memoryview(buf)
+                got = 0
+                while got < fsize:
+                    k = proc.stdout.readinto(view[got:got + (4 << 20)])
+                    if not k:
+                        break
+                    got += k
+                if got < fsize:
+                    break
+                frame = np.frombuffer(buf, np.uint8).reshape(h, w, 3).copy()
+                # with keyframes there is nothing to choose between, so skip the sharpness score
+                s = 0.0 if kf_mode else sharpness(frame, info, lenses)
+                if kf_mode:
+                    t = kf_times[n] if n < len(kf_times) else (kf_times[-1] if kf_times else start) + (n - len(kf_times) + 1)
+                    n += 1
+                    if (n - 1) % kf_step:
+                        continue
+                    out_idx += 1
+                    _flush(out_idx, (s, frame, t))
+                    progress(min(0.999, out_idx / max(1, expected)), f"Frame {out_idx} of ~{expected}")
+                    continue
+                t = start + n / rate
+                if best is None or s > best[0]:
+                    best = (s, frame, t)
+                n += 1
+                if n % cand == 0:
+                    out_idx += 1
+                    _flush(out_idx, best)
+                    best = None
+                    progress(min(0.999, out_idx / max(1, expected)), f"Frame {out_idx} of ~{expected}")
+            if best is not None:
+                out_idx += 1
+                _flush(out_idx, best)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            err = proc.stderr.read().decode(errors="ignore")
+            proc.wait()
+        if out_idx == 0:
+            raise RuntimeError("ffmpeg returned no frames. " + err[-400:])
+        return out_idx
+
+    def _flush(idx, best):
+        s, frame, t = best
+        fm = {"index": idx, "time": round(t, 3), "sharpness": round(s, 1)}
+        tables = None
+        if leveler is not None or matcher is not None:
+            stops = leveler.stops(t) if leveler is not None else np.zeros(2)
+            ratio = matcher.update(frame) if matcher is not None else np.ones(3)
+            g0 = np.full(3, 2.0 ** stops[0])
+            g1 = 2.0 ** stops[1] / ratio  # BGR
+            tables = [make_table(g0, lut_applied), make_table(g1, lut_applied)]
+            fm.update(stops=[round(float(x), 3) for x in stops], lens_ratio_bgr=[round(float(x), 4) for x in ratio])
+        frames_meta.append(fm)
+        # bound memory: at most 6 frames queued
+        while len([p for p in pending if not p.done()]) >= 6:
+            pending[0].result()
+            pending.pop(0)
+        pending.append(pool.submit(write, idx, frame, tables))
+
+    try:
+        from .gpu import decoder_label, pick_decoder
+        decoder = pick_decoder(info, log)
+        log(f"Video decoding: {decoder_label(decoder)}")
+        try:
+            count = run(decoder)
+        except RuntimeError as e:
+            if frames_meta or decoder == "cpu":
+                raise
+            log(f"{decoder_label(decoder)} failed, retrying on the CPU: {e}")
+            count = run("cpu")
+        for p in pending:
+            p.result()
+    finally:
+        pool.shutdown(wait=True)
+
+    meta = {
+        "count": count,
+        "kind": info.kind,
+        "views": [{"name": m.view.name, "lens": m.view.lens, "yaw": m.view.yaw, "pitch": m.view.pitch,
+                   "fov": m.view.fov, "size": m.view.size, "focal": m.view.focal,
+                   "keep": round(m.keep_fraction, 3)} for m in maps],
+        "frames": frames_meta,
+    }
+    (project / "colmap").mkdir(exist_ok=True)
+    (project / "colmap" / "views.json").write_text(json.dumps(meta, indent=1))
+    (project / "colmap" / "image_list.txt").write_text("\n".join(
+        f"{m.view.name}/{m.view.name}_f{f['index']:05d}.jpg" for f in frames_meta for m in maps) + "\n")
+    log(f"Wrote {count} frames × {len(maps)} views = {count * len(maps)} images.")
+    corr = [f for f in frames_meta if "stops" in f]
+    if corr:
+        st = np.array([f["stops"][0] for f in corr])
+        rr = np.array([f["lens_ratio_bgr"] for f in corr])
+        if leveler is not None:
+            log(f"Exposure correction applied: {st.min():+.2f} to {st.max():+.2f} stops.")
+        if matcher is not None:
+            med = np.median(rr, 0)
+            # med is the gain applied to the back lens: above 1 means it came out darker than the front
+            log(f"Back lens came out {abs(1 - 1 / med[1]) * 100:.1f} % {'darker' if med[1] > 1 else 'brighter'} "
+                f"than the front (median, green); "
+                f"range {rr[:, 1].min():.2f}–{rr[:, 1].max():.2f}. Corrected per frame.")
+    return meta

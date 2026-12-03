@@ -1,0 +1,123 @@
+"""Smoke test: every module imports, the server starts and its guards hold.
+
+Needs only the packages in requirements.txt (no FFmpeg, COLMAP or recordings).
+Run from the repository root:  python tests/smoke_test.py
+"""
+from __future__ import annotations
+
+import http.client
+import importlib
+import json
+import os
+import pkgutil
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import osv2splat  # noqa: E402
+
+failures = []
+
+
+def check(name, ok, detail=""):
+    print(("ok    " if ok else "FAIL  ") + name + (f"  ({detail})" if detail and not ok else ""), flush=True)
+    if not ok:
+        failures.append(name)
+
+
+# 1. every module imports
+for m in pkgutil.iter_modules(osv2splat.__path__):
+    try:
+        importlib.import_module(f"osv2splat.{m.name}")
+        check(f"import osv2splat.{m.name}", True)
+    except Exception as e:  # noqa: BLE001
+        check(f"import osv2splat.{m.name}", False, repr(e))
+
+# 2. version number format
+check("version format", re.fullmatch(r"\d+\.\d+\.\d+", osv2splat.__version__) is not None, osv2splat.__version__)
+
+# 3. downloads are checked against their SHA-256 (offline, via a file:// URL)
+import hashlib  # noqa: E402
+import tempfile  # noqa: E402
+
+from osv2splat import install  # noqa: E402
+
+check("GitHub digest parsed", install.expected_sha256({"digest": "sha256:ABC"}) == "abc"
+      and install.expected_sha256({}) is None)
+with tempfile.TemporaryDirectory() as tmp:
+    src = Path(tmp, "src.bin")
+    src.write_bytes(b"roundworks" * 1000)
+    good = hashlib.sha256(src.read_bytes()).hexdigest()
+    install.download(src.as_uri(), src.stat().st_size, Path(tmp, "ok.bin"), good)
+    check("download with matching checksum kept", Path(tmp, "ok.bin").read_bytes() == src.read_bytes())
+    try:
+        install.download(src.as_uri(), src.stat().st_size, Path(tmp, "bad.bin"), "0" * 64)
+        check("download with wrong checksum refused", False, "was accepted")
+    except RuntimeError:
+        left = [p.name for p in Path(tmp).iterdir() if p.name.startswith("bad")]
+        check("download with wrong checksum refused", not left, f"left behind: {left}")
+
+# 4. the server starts and answers
+env = dict(os.environ, OSV2SPLAT_NO_BROWSER="1", OSV2SPLAT_PORT="8890", PYTHONUNBUFFERED="1")
+srv = subprocess.Popen([sys.executable, "-m", "osv2splat.server"], cwd=str(ROOT), env=env,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+port = None
+deadline = time.time() + 60
+while time.time() < deadline:
+    line = srv.stdout.readline()
+    if not line:
+        break
+    m = re.search(r"running at http://127\.0\.0\.1:(\d+)/", line)
+    if m:
+        port = int(m.group(1))
+        break
+check("server starts", port is not None)
+
+
+def request(method, path, headers=None, body=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    h = {"Host": f"127.0.0.1:{port}"}
+    h.update(headers or {})
+    c.request(method, path, body=body, headers=h)
+    r = c.getresponse()
+    data = r.read()
+    c.close()
+    return r.status, data
+
+
+try:
+    if port:
+        status, data = request("GET", "/")
+        check("page loads", status == 200 and b"Roundworks" in data, status)
+
+        status, data = request("GET", "/api/status")
+        ok = status == 200 and json.loads(data).get("version") == osv2splat.__version__
+        check("status reports the version", ok, status)
+
+        status, _ = request("GET", "/api/status", {"Host": "attacker.example"})
+        check("foreign Host refused", status == 403, status)
+
+        status, _ = request("GET", "/api/status", {"Sec-Fetch-Site": "cross-site"})
+        check("cross-site request refused", status == 403, status)
+
+        status, _ = request("POST", "/api/settings", {"Origin": "http://attacker.example",
+                                                      "Content-Type": "application/json"}, b"{}")
+        check("foreign Origin refused", status == 403, status)
+
+        status, _ = request("GET", "/../README.md")
+        check("no files outside static/", status == 404, status)
+finally:
+    srv.terminate()
+    try:
+        srv.wait(10)
+    except subprocess.TimeoutExpired:
+        srv.kill()
+
+if failures:
+    sys.exit(f"\n{len(failures)} check(s) failed: " + ", ".join(failures))
+print("\nAll checks passed.")

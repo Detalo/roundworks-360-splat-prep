@@ -1,0 +1,69 @@
+name: Bug report
+description: Something went wrong in Roundworks
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! The log is the most useful part: in the app, click **Log** at the bottom right, then **Copy**.
+        Logs contain file paths, so replace your user name in them if you don't want it public.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Paste the copied log here.
+      render: text
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Roundworks version
+      description: Shown at the bottom right of the app.
+      placeholder: "0.6.2"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS (Apple silicon)
+        - macOS (Intel)
+    validations:
+      required: true
+
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card
+      description: On Windows this matters for COLMAP. `Check setup.bat` shows it.
+      placeholder: "e.g. NVIDIA RTX 3060, Intel UHD 620"
+
+  - type: dropdown
+    id: source
+    attributes:
+      label: Recording
+      options:
+        - Osmo 360 .OSV
+        - Ordinary video (phone, action cam)
+    validations:
+      required: true
+
+  - type: textarea
+    id: settings
+    attributes:
+      label: Anything else?
+      description: Settings you changed, how long the recording was, screenshots.

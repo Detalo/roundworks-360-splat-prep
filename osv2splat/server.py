@@ -1,0 +1,437 @@
+"""Local web server: JSON API + the static UI.
+
+- standard library HTTP server, bound to 127.0.0.1 only
+- refuses requests from other sites (Host, Origin, Sec-Fetch-Site)
+- caches probe results, preview frames and recording details per file
+"""
+from __future__ import annotations
+
+import base64
+import json
+import mimetypes
+import os
+import subprocess
+import sys
+import threading
+import traceback
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import cv2
+import numpy as np
+
+from . import __version__, geometry as g, luts, trainers
+from .extract import grab_frame
+from .osv import probe
+from .pipeline import JOBS, check_options, start_job
+from .tools import IS_MAC, IS_WIN, load_settings, open_folder, platform_name, save_settings, tool_status
+
+STATIC = Path(__file__).parent / "static"
+PREVIEW_W, PREVIEW_H = 2048, 1024
+
+_probe_cache: dict = {}
+_frame_cache: dict = {}
+_details_cache: dict = {}
+_cache_lock = threading.Lock()
+
+
+# ---------------------------------------------------------------- helpers
+_probe_locks: dict = {}
+
+
+def get_info(path):
+    """- probe result for an absolute path (cached; parallel requests probe once)"""
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("No recording given.")
+    p = Path(path.strip()).expanduser()
+    if not p.is_absolute():
+        raise ValueError("Use the full path to the recording.")
+    path = str(p)
+    with _cache_lock:
+        if path in _probe_cache:
+            return _probe_cache[path]
+        lock = _probe_locks.setdefault(path, threading.Lock())
+    with lock:  # a second request for the same file waits for the first probe instead of probing again
+        with _cache_lock:
+            if path in _probe_cache:
+                return _probe_cache[path]
+        if not p.is_file():
+            raise FileNotFoundError(f"File not found: {path}")
+        info = probe(path)
+        with _cache_lock:
+            _probe_cache[path] = info
+        return info
+
+
+def preview_jpeg(path, t, lut):
+    """- exact frame at time t as a stitched (or letterboxed) JPEG, cached"""
+    info = get_info(path)
+    t = max(0.0, min(float(t), info.duration - 0.05)) if np.isfinite(float(t)) else 0.0
+    key = (info.path, round(t, 2), lut or "")
+    with _cache_lock:
+        if key in _frame_cache:
+            return _frame_cache[key]
+    if info.kind == "video":
+        _x, _y, bw, bh = g.fit_box(info.width, info.height, PREVIEW_W, PREVIEW_H)
+        eq = g.letterbox(grab_frame(info, t, lut or None, scale=(bw, bh)), PREVIEW_W, PREVIEW_H)
+    else:
+        s = 0.5
+        w, h = int(info.lenses[0].width * s) * 2, int(info.lenses[0].height * s)
+        frame = grab_frame(info, t, lut or None, scale=(w, h))
+        eq = g.equirect_preview(frame, [g.scaled_lens(L, s) for L in info.lenses], PREVIEW_W, PREVIEW_H)
+    ok, buf = cv2.imencode(".jpg", eq, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    data = buf.tobytes()
+    with _cache_lock:
+        if len(_frame_cache) > 40:
+            _frame_cache.clear()
+        _frame_cache[key] = data
+    return data
+
+
+def decode_mask(data_url):
+    """- PNG data URL from the UI -> uint8 mask at preview size (255 = keep), or None
+    - painted strokes come as opaque alpha"""
+    if not data_url:
+        return None
+    try:
+        b = base64.b64decode(str(data_url).split(",", 1)[-1], validate=False)
+        img = cv2.imdecode(np.frombuffer(b, np.uint8), cv2.IMREAD_UNCHANGED) if b else None
+    except (ValueError, cv2.error):
+        img = None
+    if img is None:
+        return None
+    if img.ndim == 3 and img.shape[2] == 4:
+        # painted strokes are opaque in the alpha channel: alpha > 0 = ignore
+        m = np.where(img[:, :, 3] > 127, 0, 255).astype(np.uint8)
+    else:
+        gray = img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        m = np.where(gray > 127, 255, 0).astype(np.uint8)
+    if m.shape != (PREVIEW_H, PREVIEW_W):
+        m = cv2.resize(m, (PREVIEW_W, PREVIEW_H), interpolation=cv2.INTER_NEAREST)
+    if m.min() == 255:
+        return None
+    return m
+
+
+def exposure_summary(path):
+    """- does ISO x shutter change during the recording? sets the default of the switch"""
+    path = str(Path(path).expanduser())
+    key = ("exposure", path)
+    with _cache_lock:
+        if key in _details_cache:
+            return _details_cache[key]
+    from .osv import read_exposure
+    expo = read_exposure(get_info(path))
+    if expo is None:
+        out = {"data": False}
+    else:
+        front = expo[:, 0][expo[:, 0] > 0]
+        stops = float(np.log2(front.max() / front.min())) if front.size else 0.0
+        # shortcut: whole recording, not the chosen start/end; fine for a default the user can change
+        out = {"data": True, "range_stops": round(stops, 2), "varies": stops >= 0.1}
+    with _cache_lock:
+        _details_cache[key] = out
+    return out
+
+
+def plan(body):
+    """- which views survive the mask, and how many frames and images a run makes
+    - computed on 1/15 scale lenses, fast enough to run on every change"""
+    info = get_info(body["path"])
+    mask = decode_mask(body.get("mask"))
+    from .extract import frame_plan
+    if info.kind == "video":
+        from .extract import PlainView
+        keep = PlainView(info, 512, mask).keep_fraction
+        x0, y0, bw, bh = g.fit_box(info.width, info.height, PREVIEW_W, PREVIEW_H)
+        used = int(keep >= float(body.get("min_keep", 0.3)))
+        fplan = frame_plan(info, body)
+        return {"views": [{"name": "cam", "lens": 0, "keep": round(keep, 3), "used": bool(used),
+                           "points": [[x0, y0], [x0 + bw, y0], [x0 + bw, y0 + bh], [x0, y0 + bh]]}],
+                "frames": fplan["count"], "images": fplan["count"] * used, "used": used,
+                "frame_mode": fplan["mode"], "frame_rate": fplan["rate"],
+                "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
+    views = g.make_views(body.get("preset", "standard"), 256, g.lens_indices(body.get("lenses")))
+    out = []
+    min_keep = float(body.get("min_keep", 0.3))
+    for v in views:
+        lens = info.lenses[v.lens]
+        vm = g.ViewMaps(v, g.scaled_lens(lens, 1 / 15), g.theta_max(lens), mask)
+        out.append({"name": v.name, "keep": round(vm.keep_fraction, 3), "used": vm.keep_fraction >= min_keep})
+    outlines = g.view_outlines(views, PREVIEW_W, PREVIEW_H)
+    for o, v in zip(outlines, out):
+        o.update(v)
+    fplan = frame_plan(info, body)
+    frames = fplan["count"]
+    used = sum(1 for v in out if v["used"])
+    return {"views": outlines, "frames": frames, "images": frames * used, "used": used,
+            "frame_mode": fplan["mode"], "frame_rate": fplan["rate"],
+            "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
+
+
+def project_state(project):
+    """- what an existing project folder contains (frames, views, model)"""
+    p = Path(project).expanduser()
+    st = {"exists": p.exists(), "frames": 0, "views": 0, "registered": 0, "sparse": False}
+    vj = p / "colmap" / "views.json"
+    if vj.exists():
+        try:
+            meta = json.loads(vj.read_text())
+            st["frames"] = meta.get("count", 0)
+            st["views"] = len(meta.get("views", []))
+        except ValueError:
+            pass
+    if (p / "sparse" / "0" / "images.bin").exists():
+        from .colmap_run import read_images_bin, count_points
+        st["sparse"] = True
+        st["registered"] = len(read_images_bin(p / "sparse" / "0" / "images.bin"))
+        st["points"] = count_points(p / "sparse" / "0" / "points3D.bin")
+    pj = p / "project.json"
+    if pj.exists():
+        try:
+            st["saved"] = json.loads(pj.read_text())
+        except ValueError:
+            pass
+    return st
+
+
+def pick(kind):
+    """- native file or folder dialog (AppleScript, PowerShell, else Tk); '' if cancelled"""
+    prompts = {"osv": "Choose an Osmo 360 .OSV file or a video", "folder": "Choose a folder",
+               "lut": "Choose a .cube LUT", "exe": "Choose the program"}
+    prompt = prompts.get(kind, "Choose")
+    try:
+        if IS_MAC:
+            if kind == "folder":
+                script = f'POSIX path of (choose folder with prompt "{prompt}")'
+            else:
+                script = f'POSIX path of (choose file with prompt "{prompt}")'
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=600)
+            p = r.stdout.strip()
+            if kind == "exe" and p.endswith(".app/"):
+                cand = list(Path(p, "Contents", "MacOS").glob("*"))
+                p = str(cand[0]) if cand else p
+            return p
+        if IS_WIN:
+            if kind == "folder":
+                ps = ("Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
+                      f"$d.Description='{prompt}';if($d.ShowDialog() -eq 'OK'){{$d.SelectedPath}}")
+            else:
+                filt = {"osv": "Recordings|*.osv;*.OSV;*.mp4;*.MP4;*.mov;*.MOV;*.m4v;*.mkv|Osmo 360 video|*.osv;*.OSV|All files|*.*", "lut": "LUT|*.cube|All files|*.*",
+                        "exe": "Programs|*.exe;*.bat|All files|*.*"}.get(kind, "All files|*.*")
+                ps = ("Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.OpenFileDialog;"
+                      f"$d.Title='{prompt}';$d.Filter='{filt}';if($d.ShowDialog() -eq 'OK'){{$d.FileName}}")
+            r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps],
+                               capture_output=True, text=True, timeout=600)
+            return r.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    try:
+        import tkinter
+        from tkinter import filedialog
+        root = tkinter.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        p = filedialog.askdirectory() if kind == "folder" else filedialog.askopenfilename()
+        root.destroy()
+        return p or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+# ---------------------------------------------------------------- handler
+MAX_BODY = 64 << 20  # the mask is a PNG data URL of a 2048x1024 image, far below this
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "osv2splat/" + __version__
+    timeout = 30  # a client that sends less than it announced must not hold a thread forever
+
+    def log_message(self, fmt, *args):  # quiet
+        pass
+
+    def _send(self, code, body, ctype="application/json", extra=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _err(self, e, code=400):
+        self._send(code, {"error": str(e)})
+
+    def _body(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("Bad Content-Length.") from None
+        if not 0 <= n <= MAX_BODY:
+            raise ValueError("Request too large.")
+        b = json.loads(self.rfile.read(n) or b"{}")
+        if not isinstance(b, dict):
+            raise ValueError("Expected a JSON object.")
+        return b
+
+    def _cross_site(self):
+        """Browsers mark requests a page on another site makes (an <img>, fetch, form)."""
+        return self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site")
+
+    def _host_ok(self):
+        host = (self.headers.get("Host") or "").split(":")[0]
+        return host in ("127.0.0.1", "localhost")
+
+    def do_GET(self):  # noqa: N802
+        if not self._host_ok() or (self.path.startswith("/api/") and self._cross_site()):
+            return self._send(403, {"error": "forbidden"})
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        try:
+            if u.path == "/api/status":
+                return self._send(200, {"version": __version__, "platform": platform_name(),
+                                        "tools": tool_status(), "settings": load_settings(),
+                                        "templates": trainers.templates(),
+                                        "dji_lut": str(luts.dji_lut_path()) if luts.dji_lut_available() else None,
+                                        "presets": {k: {"views": len(v["dirs"]) * 2,
+                                                        "fov": v["fov"]} for k, v in g.PRESETS.items()}})
+            if u.path == "/api/frame":
+                data = preview_jpeg(q["path"], float(q.get("t", 0)), q.get("lut"))
+                return self._send(200, data, "image/jpeg")
+            if u.path == "/api/thumb":
+                from . import thumbs
+                ts = thumbs.get(get_info(q["path"]), q.get("lut"), start=False)
+                i = int(q.get("i", -1))
+                if not ts or not 0 <= i < len(ts.jpegs):
+                    return self._send(404, {"error": "not ready"})
+                return self._send(200, ts.jpegs[i], "image/jpeg")
+            if u.path == "/api/job":
+                job = JOBS.get(q.get("id", ""))
+                if not job:
+                    return self._send(404, {"error": "unknown job"})
+                return self._send(200, job.snapshot(int(q.get("since", 0))))
+            if u.path == "/api/jobs":
+                running = [j.snapshot(10**9) for j in JOBS.values() if j.state["status"] == "running"]
+                return self._send(200, {"running": running})
+            # static
+            rel = "index.html" if u.path in ("/", "") else u.path.lstrip("/")
+            f = (STATIC / rel).resolve()
+            if STATIC.resolve() not in f.parents and f != STATIC.resolve() or not f.is_file():
+                return self._send(404, "not found", "text/plain")
+            ctype = mimetypes.guess_type(str(f))[0] or "application/octet-stream"
+            return self._send(200, f.read_bytes(), ctype)
+        except FileNotFoundError as e:
+            return self._err(e, 404)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            return self._err(e, 500)
+
+    def do_POST(self):  # noqa: N802
+        if (not self._host_ok() or self._cross_site()
+                or self.headers.get("Origin") not in (None, f"http://{self.headers.get('Host')}")):
+            return self._send(403, {"error": "forbidden"})
+        u = urlparse(self.path)
+        try:
+            b = self._body()
+            if u.path == "/api/probe":
+                info = get_info(b["path"])
+                d = info.to_dict()
+                src = Path(info.path)
+                d["suggested_project"] = str(src.parent / (src.stem.replace(" ", "_") + "_splat"))
+                from .gpu import decoder_label, pick_decoder
+                dec = pick_decoder(info)
+                d["decoder"] = dec
+                d["decoder_label"] = decoder_label(dec)
+                return self._send(200, d)
+            if u.path == "/api/details":
+                path = str(Path(b["path"]).expanduser())
+                with _cache_lock:
+                    hit = _details_cache.get(path)
+                if hit is None:
+                    from .osv import read_details
+                    hit = read_details(get_info(path))
+                    with _cache_lock:
+                        _details_cache[path] = hit
+                return self._send(200, hit)
+            if u.path == "/api/thumbs":
+                from . import thumbs
+                return self._send(200, thumbs.get(get_info(b["path"]), b.get("lut")).status())
+            if u.path == "/api/exposure":
+                return self._send(200, exposure_summary(b["path"]))
+            if u.path == "/api/plan":
+                info = get_info(b["path"])
+                return self._send(200, plan(check_options(b, info.duration, info.fps)))
+            if u.path == "/api/project":
+                return self._send(200, project_state(b["project"]))
+            if u.path == "/api/run":
+                info = get_info(b["path"]) if b.get("path") else None
+                opts = check_options(b.get("options"), info and info.duration, info and info.fps)
+                if "extract" in opts["stages"] and not info:
+                    raise ValueError("Open a recording first.")
+                mask = decode_mask(b.get("mask"))
+                job = start_job(info.path if info else "", Path(str(b.get("project") or "")).expanduser(), opts, mask)
+                return self._send(200, {"id": job.id})
+            if u.path == "/api/cancel":
+                job = JOBS.get(b.get("id", ""))
+                if job:
+                    job.cancel.set()
+                return self._send(200, {"ok": True})
+            if u.path == "/api/lut/dji":
+                p = luts.ensure_dji_lut(lambda m: print(m, flush=True))
+                if not p:
+                    return self._send(502, {"error": "Could not download DJI's LUT. Check the internet connection."})
+                return self._send(200, {"path": str(p)})
+            if u.path == "/api/pick":
+                return self._send(200, {"path": pick(b.get("kind", "osv"))})
+            if u.path == "/api/open":
+                p = Path(str(b.get("path") or "")).expanduser()
+                ok = p.is_absolute() and p.is_dir()
+                if ok:
+                    open_folder(str(p))
+                return self._send(200, {"ok": ok})
+            if u.path == "/api/settings":
+                save_settings(b)
+                return self._send(200, {"ok": True, "tools": tool_status(), "templates": trainers.templates()})
+            return self._send(404, {"error": "unknown endpoint"})
+        except KeyError as e:
+            return self._err(f"Missing value: {e}")
+        except (ValueError, TypeError, FileNotFoundError, RuntimeError, OSError) as e:
+            return self._err(e)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            return self._err(e, 500)
+
+
+def main():
+    """- serve on the first free port from 8790"""
+    port = int(os.environ.get("OSV2SPLAT_PORT", "8790"))
+    srv = None
+    for p in range(port, port + 20):
+        try:
+            srv = ThreadingHTTPServer(("127.0.0.1", p), Handler)
+            port = p
+            break
+        except OSError:
+            continue
+    if not srv:
+        sys.exit("No free port found.")
+    url = f"http://127.0.0.1:{port}/"
+    print(f"Roundworks {__version__} running at {url}  (Ctrl+C to stop)", flush=True)
+    if os.environ.get("OSV2SPLAT_NO_BROWSER") != "1":
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    srv.server_close()
+
+
+if __name__ == "__main__":
+    main()

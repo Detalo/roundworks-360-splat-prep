@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roundworks</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23e3e4e2'/%3E%3Cpath d='M4 11V4h7M21 4h7v7M28 21v7h-7M11 28H4v-7' fill='none' stroke='%23c8372d' stroke-width='3'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="bar">
+  <h1 class="brand" title="Masked frames and COLMAP poses from 360° video, ready for Brush and LichtFeld Studio">Roundworks</h1>
+  <p class="facts" id="facts">No file open</p>
+  <button class="icon-btn" id="btn-info" type="button" popovertarget="details" aria-label="Recording details" title="Recording details" hidden>
+    <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="8.25" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="6.2" r="1.1" fill="currentColor"/><path d="M10 9v5.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+  </button>
+  <div id="details" class="details" popover aria-label="Recording details"></div>
+  <div class="bar-actions">
+    <button class="btn" id="btn-open" type="button">Open…</button>
+    <button class="btn btn-primary" id="btn-run" type="button" disabled>Run</button>
+  </div>
+</header>
+
+<main class="work">
+  <section class="print-area" aria-label="360 preview and mask">
+    <div class="toolbar is-off" role="toolbar" aria-label="Mask tools">
+      <div class="seg" role="radiogroup" aria-label="Brush mode">
+        <button type="button" role="radio" aria-checked="true" data-tool="paint" title="Paint area to ignore (B)" disabled>Mask</button>
+        <button type="button" role="radio" aria-checked="false" data-tool="erase" title="Erase mask (E)" disabled>Erase</button>
+        <button type="button" role="radio" aria-checked="false" data-tool="look" title="Only look, no painting (V)" disabled>Look</button>
+      </div>
+      <label class="inline">Brush <input type="range" id="brush" min="6" max="200" value="48" aria-label="Brush size" disabled><output id="brush-out" class="num">48</output></label>
+      <span class="sep" aria-hidden="true"></span>
+      <label class="inline osv-only">Below horizon <input type="number" id="below-deg" class="num w-num" min="0" max="89" value="45" step="1" disabled><span class="unit">°</span></label>
+      <button type="button" class="btn btn-sm osv-only" id="btn-below" disabled>Mask below</button>
+      <button type="button" class="btn btn-sm" id="btn-clear" disabled>Clear mask</button>
+      <span class="sep" aria-hidden="true"></span>
+      <label class="check"><input type="checkbox" id="show-views" checked disabled> Views</label>
+      <label class="check osv-only"><input type="checkbox" id="show-grid" disabled> Grid</label>
+    </div>
+
+    <div class="print-wrap">
+      <div class="sheet" id="sheet">
+      <span class="fid fid-tl" aria-hidden="true"></span><span class="fid fid-tr" aria-hidden="true"></span><span class="fid fid-bl" aria-hidden="true"></span><span class="fid fid-br" aria-hidden="true"></span>
+      <span class="tick tick-t" aria-hidden="true"></span><span class="tick tick-b" aria-hidden="true"></span><span class="tick tick-l" aria-hidden="true"></span><span class="tick tick-r" aria-hidden="true"></span>
+      <span class="margin-note mn-back-l osv-only" aria-hidden="true">back lens</span><span class="margin-note mn-front osv-only" aria-hidden="true">front lens</span><span class="margin-note mn-back-r osv-only" aria-hidden="true">back lens</span>
+      <span class="margin-note mn-data num" id="margin-data" aria-hidden="true"></span>
+      <div class="print" id="print" data-state="empty">
+        <canvas id="mask-view" width="2048" height="1024" aria-hidden="true"></canvas>
+        <svg id="overlay" viewBox="0 0 2048 1024" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div class="cursor" id="cursor" aria-hidden="true"></div>
+        <div class="print-empty" id="print-empty">
+          <p class="empty-title">Open an Osmo 360 recording</p>
+          <p class="empty-text">The two fisheye lenses are shown here as one 360° frame. Paint over yourself and anything else that should not end up in the splat.</p>
+          <p class="empty-text">Ordinary videos from a phone or action cam (MP4, MOV) open too.</p>
+          <button class="btn btn-primary" type="button" id="btn-open-empty">Open…</button>
+        </div>
+        <div class="print-loading" id="print-loading" hidden>Reading frame…</div>
+        <div class="thumb-note" aria-hidden="true">Preview · loading the exact frame</div>
+        <div class="prep" id="prep" hidden role="progressbar" aria-label="Preparing the recording" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="prep-card">
+            <div class="prep-head"><span class="prep-title" id="prep-title">Preparing the recording</span><span class="prep-pct num" id="prep-pct">0 %</span></div>
+            <div class="prep-bar"><i id="prep-fill"></i></div>
+            <p class="prep-step" id="prep-step"></p>
+          </div>
+        </div>
+      </div>
+      </div>
+    </div>
+
+    <div class="scrub" id="scrub">
+      <div class="scrub-track">
+        <div class="scrub-range" id="scrub-range"></div>
+        <input type="range" id="time" min="0" max="100" step="0.1" value="0" aria-label="Preview time" disabled>
+      </div>
+      <div class="scrub-row">
+        <span class="num" id="time-out">0:00.0</span>
+        <button type="button" class="btn btn-quiet btn-sm" id="btn-set-start" disabled>Set start here</button>
+        <button type="button" class="btn btn-quiet btn-sm" id="btn-set-end" disabled>Set end here</button>
+        <span class="hint" id="scrub-hint">The mask is the same for every frame. Scrub to check that it still covers you.</span>
+      </div>
+    </div>
+  </section>
+
+  <aside class="panel" aria-label="Settings">
+    <form id="settings" autocomplete="off">
+      <fieldset>
+        <legend>Source</legend>
+        <label class="field">Recording (OSV or video)
+          <span class="pathrow"><input type="text" id="osv-path" placeholder="/path/to/recording.OSV or .mp4" spellcheck="false" aria-describedby="osv-note"><button type="button" class="btn btn-quiet btn-sm" data-pick="osv" data-target="osv-path">Browse</button></span>
+        </label>
+        <p class="note" id="osv-note"></p>
+        <label class="field">Project folder
+          <span class="pathrow"><input type="text" id="project" placeholder="Created next to the recording" spellcheck="false"><button type="button" class="btn btn-quiet btn-sm" data-pick="folder" data-target="project">Browse</button></span>
+        </label>
+        <p class="note" id="project-state"></p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Frames</legend>
+        <div class="grid2">
+          <label class="field">Per second <input type="number" id="fps" class="num" min="0.1" max="25" step="0.1" value="1"></label>
+          <label class="field">Pick sharpest of <input type="number" id="candidates" class="num" min="1" max="10" step="1" value="3"></label>
+          <label class="field">Start <input type="text" id="start" class="num" placeholder="0:00" inputmode="decimal"></label>
+          <label class="field">End <input type="text" id="end" class="num" placeholder="end" inputmode="decimal"></label>
+        </div>
+        <label class="field">Frame source
+          <select id="frame-source">
+            <option value="auto" selected>Auto</option>
+            <option value="keyframes">Keyframes only (fast)</option>
+            <option value="every">Every frame (pick the sharpest)</option>
+          </select>
+        </label>
+        <p class="note" id="frame-note"></p>
+        <div class="checks osv-only">
+          <label class="check"><input type="checkbox" id="match-exposure" checked> Even out exposure over time</label>
+          <label class="check"><input type="checkbox" id="match-lenses" checked> Match back lens to front lens</label>
+        </div>
+        <p class="note osv-only" id="exposure-note"></p>
+        <p class="note osv-only">Uses ISO and shutter from the file and the strip both lenses see. The preview shows the frames uncorrected.</p>
+        <p class="note" id="decode-note"></p>
+        <label class="field">Colour profile of the recording
+          <select id="colour">
+            <option value="dji" selected>D-Log M → Rec.709 (DJI LUT)</option>
+            <option value="normal">Normal colours (no conversion)</option>
+            <option value="dlog">D-Log M, keep flat</option>
+            <option value="custom">Own .cube LUT…</option>
+          </select>
+        </label>
+        <label class="field" id="lut-row" hidden>LUT file
+          <span class="pathrow"><input type="text" id="lut" placeholder="/path/to/lut.cube" spellcheck="false"><button type="button" class="btn btn-quiet btn-sm" data-pick="lut" data-target="lut">Browse</button></span>
+        </label>
+        <p class="note" id="colour-note"></p>
+        <p class="tip"><b>Tip:</b> for splats, film with the camera's <b>normal colour profile</b>, not D-Log M. Normal colours come out of the camera finished and consistent from shot to shot. D-Log M has to be converted, shows more noise in dark areas, and the exposure correction can only approximate its curve.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Views</legend>
+        <p class="note video-only">A plain video gives one view per frame: the whole picture, scaled to the image size.</p>
+        <div class="field osv-only">Lenses
+          <div class="seg seg-full" role="radiogroup" aria-label="Lenses" id="lenses">
+            <button type="button" role="radio" aria-checked="true" data-value="both">Both</button>
+            <button type="button" role="radio" aria-checked="false" data-value="front">Front only</button>
+            <button type="button" role="radio" aria-checked="false" data-value="back">Back only</button>
+          </div>
+        </div>
+        <p class="note osv-only" id="lens-note"></p>
+        <div class="seg seg-full osv-only" role="radiogroup" aria-label="View layout" id="preset">
+          <button type="button" role="radio" aria-checked="false" data-value="light">Light</button>
+          <button type="button" role="radio" aria-checked="true" data-value="standard">Standard</button>
+          <button type="button" role="radio" aria-checked="false" data-value="dense">Dense</button>
+        </div>
+        <p class="note osv-only" id="preset-note">5 pinhole views per lens, 90° each.</p>
+        <div class="view-list" id="view-list" aria-label="Views and how much of each is kept"></div>
+        <div class="grid2">
+          <label class="field">Image size
+            <select id="size"><option value="1200">1200 px</option><option value="1600" selected>1600 px</option><option value="2000">2000 px</option></select>
+          </label>
+          <label class="field">Skip views masked over <span class="pathrow"><input type="number" id="min-keep" class="num" min="0" max="95" step="5" value="70"><span class="unit">%</span></span></label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>COLMAP</legend>
+        <div class="grid2">
+          <label class="field">Mapper
+            <select id="mapper"><option value="global" selected>Global (fast)</option><option value="incremental">Incremental (robust)</option></select>
+          </label>
+          <label class="field">Matching
+            <select id="matcher"><option value="sequential" selected>Video pairs (fast)</option><option value="exhaustive">Every pair (small sets)</option></select>
+          </label>
+          <label class="field">Compute on
+            <select id="colmap-device"><option value="auto" selected>GPU if usable</option><option value="cpu">CPU only</option></select>
+          </label>
+        </div>
+        <p class="note" id="colmap-note"></p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Training</legend>
+        <div class="grid2">
+          <label class="field">Trainer
+            <select id="trainer"><option value="brush">Brush</option><option value="lichtfeld">LichtFeld Studio</option></select>
+          </label>
+          <label class="field">Steps <input type="number" id="steps" class="num" min="1000" max="200000" step="1000" value="30000"></label>
+          <label class="field">Training resolution
+            <select id="max-res"><option value="0">Full</option><option value="2048">2048 px</option><option value="1024">1024 px (faster)</option></select>
+          </label>
+        </div>
+        <p class="note" id="trainer-note"></p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Run these stages</legend>
+        <div class="stages">
+          <label class="check"><input type="checkbox" name="stage" value="extract" checked> Frames</label>
+          <label class="check"><input type="checkbox" name="stage" value="colmap" checked> COLMAP</label>
+          <label class="check"><input type="checkbox" name="stage" value="train"> Training</label>
+        </div>
+        <p class="note" id="stage-note"></p>
+      </fieldset>
+
+      <details class="programs" id="programs">
+        <summary>Programs</summary>
+        <div id="tool-list"></div>
+        <label class="field">Brush command
+          <input type="text" id="tpl-brush" class="mono" spellcheck="false">
+        </label>
+        <label class="field">LichtFeld command
+          <input type="text" id="tpl-lichtfeld" class="mono" spellcheck="false">
+        </label>
+        <p class="note">Placeholders: {exe} {data} {out} {steps} {half} {maxres}</p>
+        <button type="button" class="btn btn-sm" id="btn-save-tools">Save programs</button>
+      </details>
+    </form>
+  </aside>
+</main>
+
+<footer class="strip" aria-label="Status">
+  <div class="log" id="log-drawer" hidden>
+    <div class="log-head">
+      <span>Run log</span>
+      <label class="check"><input type="checkbox" id="log-verbose"> Show tool output</label>
+      <button type="button" class="btn btn-quiet btn-sm" id="btn-copy-log">Copy</button>
+      <button type="button" class="btn btn-quiet btn-sm" id="btn-close-log">Close</button>
+    </div>
+    <pre id="log" tabindex="0" data-empty="No run yet. Its messages appear here."></pre>
+  </div>
+  <div class="cells">
+    <div class="cell"><small>Time</small><b class="num" id="d-time">–</b></div>
+    <div class="cell"><small>Frames</small><b class="num" id="d-frames">–</b></div>
+    <div class="cell"><small>Views</small><b class="num" id="d-views">–</b></div>
+    <div class="cell"><small>Masked</small><b class="num" id="d-masked">–</b></div>
+    <div class="cell"><small>Images</small><b class="num" id="d-images">–</b></div>
+    <div class="cell cell-run" id="run-cell">
+      <small id="run-label">Run</small>
+      <div class="run-stages" id="run-stages"><span class="idle">Not started</span></div>
+      <div class="run-actions">
+        <button type="button" class="btn btn-danger btn-sm" id="btn-cancel" hidden>Cancel run</button>
+        <button type="button" class="btn btn-quiet btn-sm" id="btn-log" aria-expanded="false" aria-controls="log-drawer">Log</button>
+      </div>
+    </div>
+  </div>
+  <div class="result" id="result" hidden>
+    <p id="result-text"></p>
+    <div class="result-actions">
+      <button type="button" class="btn btn-sm" id="btn-folder">Open project folder</button>
+      <button type="button" class="btn btn-sm btn-primary" id="btn-train" hidden>Start training</button>
+    </div>
+  </div>
+</footer>
+<div id="help" class="details help-pop" popover role="dialog" aria-labelledby="help-title"><section><h2 id="help-title"></h2><div id="help-body"></div></section></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="version-bar"><span class="version num" id="version" aria-label="Version"></span></div>
+<script src="app.js"></script>
+</body>
+</html>

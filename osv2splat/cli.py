@@ -1,0 +1,83 @@
+"""Command line: python -m osv2splat.cli INPUT.OSV OUTPUT_DIR [options]
+
+- same pipeline as the app, without the mask painter
+- mask: equirect PNG (white = keep) or --mask-bottom DEG
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+
+import cv2
+import numpy as np
+
+from .pipeline import start_job
+from .tools import imread
+
+
+def bottom_mask(deg, W=2048, H=1024):
+    """- equirect mask that ignores everything more than deg below the horizon"""
+    m = np.full((H, W), 255, np.uint8)
+    rows = int(H * (1 - (90 - deg) / 180))  # latitude below -(90-deg)
+    m[rows:] = 0
+    return m
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="OSV -> frames -> COLMAP -> Gaussian splat")
+    ap.add_argument("osv")
+    ap.add_argument("project")
+    ap.add_argument("--fps", type=float, default=1.0)
+    ap.add_argument("--frame-source", default="auto", choices=["auto", "keyframes", "every"],
+                    help="keyframes: fast, at most 1 per second (Osmo 360); every: sharpest of N; auto: keyframes up to the keyframe rate")
+    ap.add_argument("--start", type=float, default=0)
+    ap.add_argument("--end", type=float, default=0)
+    ap.add_argument("--preset", default="standard", choices=["light", "standard", "dense"])
+    ap.add_argument("--size", type=int, default=1600)
+    ap.add_argument("--lenses", default="both", choices=["both", "front", "back"],
+                    help="Use both lenses or only one (front = lens 0, middle of the preview)")
+    ap.add_argument("--colour", default="dji", choices=["dji", "normal", "dlog", "custom"],
+                    help="Colour profile: dji = D-Log M converted with DJI's LUT (default), normal = filmed with "
+                         "normal colours, dlog = keep D-Log M flat, custom = own LUT (--lut)")
+    ap.add_argument("--lut", default="", help="Own .cube LUT (implies --colour custom)")
+    ap.add_argument("--mask", default="", help="Equirectangular mask PNG (white = keep)")
+    ap.add_argument("--mask-bottom", type=float, default=0, help="Ignore everything more than N degrees below the horizon")
+    ap.add_argument("--mapper", default="global", choices=["global", "incremental"])
+    ap.add_argument("--matcher", default="sequential", choices=["sequential", "exhaustive"])
+    ap.add_argument("--stages", default="extract,colmap")
+    ap.add_argument("--trainer", default="brush", choices=["brush", "lichtfeld"])
+    ap.add_argument("--steps", type=int, default=30000)
+    ap.add_argument("--no-exposure", action="store_true", help="Do not even out exposure over time")
+    ap.add_argument("--no-lens-match", action="store_true", help="Do not match the back lens to the front lens")
+    a = ap.parse_args(argv)
+
+    mask = None
+    if a.mask:
+        mask = imread(a.mask, cv2.IMREAD_GRAYSCALE)
+    elif a.mask_bottom:
+        mask = bottom_mask(a.mask_bottom)
+    opts = {"fps": a.fps, "start": a.start, "end": a.end or None, "preset": a.preset, "size": a.size, "lenses": a.lenses, "frame_source": a.frame_source,
+            "lut": a.lut, "colour": "custom" if a.lut else a.colour, "mapper": a.mapper, "matcher": a.matcher, "stages": a.stages.split(","),
+            "trainer": a.trainer, "steps": a.steps,
+            "match_exposure": not a.no_exposure, "match_lenses": not a.no_lens_match}
+    job = start_job(a.osv, a.project, opts, mask)
+    last = ""
+    while job.thread.is_alive():
+        time.sleep(1)
+        st = job.snapshot(10**9)
+        cur = next((s for s in st["stages"] if s["status"] == "running"), None)
+        line = f"{cur['label']}: {cur['progress'] * 100:5.1f}%  {cur['message']}" if cur else ""
+        if line != last:
+            print(line, flush=True)
+            last = line
+    st = job.snapshot(10**9)
+    if st["status"] != "done":
+        print("ERROR:", st["error"], file=sys.stderr)
+        return 1
+    print("Done:", st["result"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

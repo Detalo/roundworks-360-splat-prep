@@ -1,0 +1,168 @@
+# Roundworks – details
+
+Background for anyone who wants to know exactly what Roundworks does. For getting started, the [README](../README.md) is enough.
+
+## Pipeline
+
+```
+.OSV ──► sharp frames ──► pinhole views + mask ──► COLMAP (rig) ──► Brush / LichtFeld Studio
+```
+
+1. **Reads the OSV directly.** An OSV is an MP4 with two HEVC fisheye tracks (one per lens) and DJI metadata tracks. The metadata holds each lens's factory calibration, which the tool uses. You don't need to calibrate or stitch anything.
+2. **Mask.** Paint over yourself (and anything else that moves with the camera) on the stitched 360° preview. One mask applies to every frame.
+3. **Frames.** Samples N frames per second and keeps the sharpest of every few candidates to reduce motion blur.
+4. **Views.** Reprojects each lens into several undistorted pinhole views (Light: 3, Standard: 5, Dense: 9 per lens). Views that are mostly masked are skipped.
+5. **COLMAP.** Extracts features (respecting the mask), registers all views of one frame as a rigid **camera rig**, matches only views that look in similar directions, and solves poses with the global (or incremental) mapper. The largest model is written to `sparse/0`.
+6. **Training.** Starts Brush or LichtFeld Studio on the project folder.
+
+## Installed programs
+
+| | macOS | Windows |
+|---|---|---|
+| Python 3.10+ | Homebrew (`python@3.12`) | `winget` (Python 3.12) |
+| numpy, OpenCV | `.venv` in the tool folder | same |
+| FFmpeg | `brew install ffmpeg` | BtbN build from GitHub |
+| COLMAP 4.x | `brew install colmap`, or the official arm64 zip without Homebrew | official zip: CUDA build with an NVIDIA GPU, else no-CUDA |
+| Brush | official release → `~/Applications/Brush` | official release |
+
+Downloads from GitHub releases (COLMAP, Brush, FFmpeg on Windows) are checked against the SHA-256 checksum GitHub publishes for each file; a file that doesn't match is deleted and not installed. DJI's LUT is checked against the checksum of the file DJI published. Homebrew checks its own downloads.
+
+By hand: Homebrew itself (asks for your password), the NVIDIA driver, and LichtFeld Studio (NVIDIA only, not on macOS). `python -m osv2splat.install --dry-run` shows the plan without downloading.
+
+Programs already installed are found on `PATH` and in the usual folders. Anything else can be set under **Programs** in the app.
+
+## GPU
+
+The tool uses the GPU wherever it actually works on the machine, and says so in the app:
+
+| Step | macOS | Windows |
+|---|---|---|
+| Video decoding | Apple VideoToolbox | NVIDIA NVDEC, else Direct3D 11 (AMD/Intel/NVIDIA), else Intel Quick Sync |
+| COLMAP features + matching | CPU (the Homebrew build has no GPU) | CUDA, when the COLMAP **CUDA** build is installed *and* an NVIDIA GPU is present |
+| Training | Brush (Metal) | LichtFeld Studio (CUDA) or Brush |
+
+Each hardware decoder is tested on the opened file. The first one that delivers frames is used, and the CPU is the fallback. On Windows with an NVIDIA card, download the COLMAP release named `...-windows-cuda.zip`, not `...-nocuda.zip`.
+
+## Updates
+
+**Updates:** download the newer release and unzip it over the old folder. The `.venv` in that folder, the settings (`~/.osv2splat`), the installed programs and your projects stay.
+
+**Making a release** (maintainers): set the version in `osv2splat/__init__.py`, add its section to `CHANGELOG.md`, commit to `main`, then `python scripts/make_release.py --publish`. It builds `dist/roundworks-<version>.zip` with `git archive`, tags `v<version>` and creates the GitHub release with that file and the changelog section as notes.
+
+## Scrubbing previews
+
+**Scrubbing:** after a recording is opened, a small preview of every keyframe is made in the background (one fast pass, a few seconds). While you drag the time slider, the nearest keyframe is shown at once; when you stop, the exact frame follows in full resolution.
+
+## Ordinary videos
+
+**Ordinary videos:** MP4/MOV files from a phone or action cam open too. The frame is shown with black bars in the preview, the mask works as usual, and each frame becomes one image (long side = the image size). Lens, layout, exposure and lens-matching settings are hidden. COLMAP then works without a rig and estimates the lens itself (`SIMPLE_RADIAL`, one camera, focal length and distortion refined), with its sequential matcher. The estimated focal length can be off by 10–20 % on footage with little texture, and portrait phone clips (rotation metadata) are not tested yet.
+
+## Recording details
+
+**Recording details:** the ⓘ button next to the file name shows when and with what the recording was made, and for ISO, shutter and white balance whether they were **fixed** or **automatic** (with range and how often they changed), plus whether both lenses used the same settings.
+
+## Command line
+
+Command line, same pipeline without the mask painter:
+
+```bash
+.venv/bin/python -m osv2splat.cli recording.OSV out_folder --fps 1 --preset standard --mask-bottom 45
+```
+
+## Project folder
+
+Use a full path to a new folder, an empty one, or one this tool made before (it has `project.json` or `colmap/views.json`). A run replaces `images/` and `masks/`, so other non-empty folders are refused.
+
+```
+<project>/
+  images/<view>/<view>_f00001.jpg   pinhole views, e.g. images/L0_C/L0_C_f00001.jpg
+  images/masks/<view>_f00001.png    masks where Brush looks for them (black = ignore)
+  masks/<view>/<view>_f00001.png    the same masks in the usual dataset place
+  sparse/0/                         COLMAP model: cameras, images, points3D, rigs, frames (.bin)
+  points3D.ply                      sparse point cloud for a quick look
+  colmap/                           database, rig.json, pairs.txt, image_list.txt, COLMAP masks, views.json
+  splat/                            trainer output (Brush saves halfway and at the end)
+  project.json                      source file and options of the last run
+```
+
+Brush 0.3 looks for masks in a `masks` folder next to the image's own folder, matched by file name without extension. With images in per-view subfolders, that is `images/masks/`, which is why image names carry the view name. Tested: Brush ignores masked pixels there and does not pick up masks anywhere else. COLMAP gets `image_list.txt` so it doesn't treat those masks as photos.
+
+View names: `L0` is the front lens, `L1` the back lens. `C` centre, `L`/`R` left/right, `U`/`D` up/down, plus the diagonals in Dense.
+
+Every stage can be re-run on its own: untick Frames to re-run only COLMAP with other settings, or untick both to start training only.
+
+## Using only one lens
+
+**Views → Lenses: Both / Front only / Back only.** With one lens, only that lens's views are written, so you can stand behind the camera and keep yourself out entirely. The preview darkens the half that is left out: the **front** lens is the middle of the preview, the **back** lens the left and right edges. The rig, masks and exposure correction work the same; matching the back lens to the front is skipped. Command line: `--lenses front` or `--lenses back`.
+
+## Camera rig
+
+All views of one moment come from the same camera, so COLMAP treats them as one **rig**: it places a frame once and every view follows from the known lens geometry. A view that sees only a bare wall is still placed correctly when another view of the same frame sees something distinctive. The tool writes `colmap/rig.json` and runs `colmap rig_configurator` before matching; the model contains `rigs.bin` and `frames.bin`.
+
+COLMAP may *refine* the rig (mainly the few-centimetre gap between the lenses, which the tool does not know). That only works with enough data:
+
+- With fewer than 15 frames the rig stays fixed.
+- After solving, the tool checks the refined rig. If the lenses drift more than half a frame step apart, or a view turns more than 1.5°, it solves again with the rig fixed.
+- If the camera moved less than 30 % of its distance to the surroundings, the result warns: depth and positions need movement, and a rig cannot replace that.
+
+
+## Performance notes
+
+- Without a GPU, COLMAP uses at most 4096 features per image and skips the default 2x upscaling (`first_octave 0`). About 5x faster for the same registration. With a GPU it uses 8192.
+- If a COLMAP step fails on the GPU (e.g. a card the CUDA build doesn't support), it is repeated on the CPU automatically. **Compute on → CPU only** forces the CPU from the start.
+- **Training resolution 1024 px** makes Brush about 4x faster on an M1, at the cost of fine detail.
+
+## Frame source and speed
+
+**Frames → Frame source:**
+
+- **Keyframes only:** the Osmo 360 stores one complete picture (keyframe) per second; every other frame is built from its predecessors. Decoding only the keyframes skips the rest of the video: about **4x faster export overall** (30 s of video: 11 s instead of 44 s on an M1). At most one frame per second, and there is nothing to pick the sharpest from.
+- **Every frame:** decodes the whole video and keeps the sharpest of N candidates per output frame. Any frame rate, roughly real time to decode.
+- **Auto** (default): keyframes up to the keyframe rate (1 per second, or every 2nd keyframe at 0.5), every frame above that.
+
+The pinhole remap tables are computed on a 4-pixel grid and interpolated (identical within OpenCV's 1/32-pixel map precision) and reused when you run again with the same views and mask.
+
+## Colour
+
+**Frames → Colour profile of the recording:**
+
+| Choice | For | What happens |
+|---|---|---|
+| D-Log M → Rec.709 (DJI LUT) | D-Log M recordings (default) | DJI's official *Osmo 360 D-Log M to Rec.709* LUT is applied. The tool downloads it from DJI once (1 MB); it is not part of this repository because DJI states no licence for passing it on. |
+| Normal colours | recordings with the normal colour profile (**recommended**) | nothing is converted |
+| D-Log M, keep flat | grading later yourself | nothing is converted |
+| Own .cube LUT | anything else | your LUT is applied |
+
+The choice also tells the brightness correction how the pixel values encode light (flat D-Log M versus finished colours). Command line: `--colour dji|normal|dlog`, or `--lut file.cube`.
+
+## Brightness correction
+
+Two switches under **Frames**, both on by default:
+
+- **Even out exposure over time.** The Osmo 360's auto exposure changes the shutter a lot during a walk (4.3 stops across the test file), so the same wall comes out brighter or darker depending on where the camera was pointing. The OSV metadata records ISO and shutter for every frame and lens. The tool brings every frame to the median exposure of the chosen range, at most ±2 stops. When a recording is opened, the switch is set from its metadata: on if the exposure changes, off if it stays the same (fixed ISO and shutter). It can be changed afterwards.
+- **Match back lens to front lens.** Both lenses are exposed identically, yet the back lens came out 3–7 % darker in the test file (optics and processing, not exposure). The tool measures the difference per frame in the narrow strip both lenses see, smooths it over the last frames and limits it to 0.8–1.25.
+
+DJI does not publish the D-Log M curve. For flat D-Log M the corrections are applied in linear light using DJI's published **D-Log** curve as an approximation (White Paper on D-Log and D-Gamut, 2017). With a LUT applied, or for footage filmed with normal colours, a 2.4 gamma is used instead. The preview is not corrected.
+
+## Lens model
+
+The Osmo 360 calibration stored in the OSV metadata (`fx, fy, cx, cy, k1..k4` per lens) uses
+
+```
+r = f · (θ + k1·θ² + k2·θ³ + k3·θ⁴ + k4·θ⁵)
+```
+
+and **not** the odd-power OpenCV fisheye form. The OpenCV form folds back before 90° on this camera. This form lines both lenses up at the seam. Each lens is used out to about 93° from its axis. The two lenses are treated as back to back (180° about the vertical axis). COLMAP refines the small offset between them in bundle adjustment.
+
+If a file has no readable calibration, the tool falls back to a generic equidistant model and says so in the header.
+
+## Trainer command templates
+
+Under **Programs** you can edit how the trainers are started. Placeholders: `{exe}` `{data}` `{out}` `{steps}` `{half}` (half the steps) `{maxres}` (Brush `--max-resolution`, from the Training resolution setting). Defaults:
+
+```
+brush:     {exe} {data} --with-viewer --total-steps {steps} --export-every {half} --export-path {out} {maxres}
+lichtfeld: {exe} -d {data} -o {out} -i {steps} --mask-mode ignore --train
+```
+
+Both programs change their flags between releases. If a trainer complains, run it with `--help` and adjust the template.

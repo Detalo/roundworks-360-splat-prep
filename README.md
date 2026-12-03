@@ -1,0 +1,82 @@
+# Roundworks
+
+**Masked frames and COLMAP poses from 360° video, ready for Brush and LichtFeld Studio.**
+
+Roundworks does the groundwork for a Gaussian splat. You open a DJI Osmo 360 recording (`.OSV`), paint over yourself, and get a project folder that [Brush](https://github.com/ArthurBrussee/brush) or [LichtFeld Studio](https://github.com/MrNeRF/LichtFeld-Studio) can train a splat from. It runs locally in your browser on macOS and Windows.
+
+![Roundworks with an Osmo 360 recording open: both fisheye lenses side by side, the ten camera views outlined, and everything below the horizon masked](docs/images/mask.jpg)
+
+Built for 360° footage. Ordinary videos from a phone or action cam work too.
+
+## Why not just export a 360° panorama?
+
+The usual route is: stitch the video into an equirectangular panorama, cut it into cube faces, and hand those to COLMAP. Every step of that costs something:
+
+- **Stitching** blends two lenses that sit a few centimetres apart. Close to the camera that leaves seams and ghosting, and COLMAP is told the panorama came from a single point, which it didn't.
+- **The panorama** is a resampled image: detail gets stretched near the poles and softened everywhere else before COLMAP ever sees it.
+- **Your exposure changes** during a walk, so the same wall comes out brighter or darker from frame to frame.
+
+Roundworks skips the panorama. It reads both fisheye images straight from the `.OSV`, uses the **factory lens calibration DJI stores in the file**, and turns each lens directly into undistorted pinhole views. COLMAP gets them as a **camera rig** (every view of a moment moves together), matches only views that look in similar directions, and the frames are evened out using the **ISO and shutter recorded in the file**. You paint one mask for the whole recording instead of masking every image.
+
+## How it works
+
+1. **Open** an `.OSV` file. The lens calibration stored in the file is used, so nothing has to be stitched or calibrated.
+2. **Mask** yourself and anything else that moves with the camera. One mask applies to every frame.
+3. **Frames:** sharp frames are picked and turned into undistorted pinhole views.
+4. **COLMAP** works out where the camera was for every frame.
+5. **Train** in Brush or LichtFeld Studio. Roundworks can start them for you.
+
+![After a run: 300 images from 30 frames, all placed by COLMAP, with buttons to open the project folder or start training](docs/images/result.jpg)
+
+## Installation
+
+Download `roundworks-<version>.zip` from the [latest release](https://github.com/Detalo/roundworks-360-splat-prep/releases/latest) (under **Assets**), unzip it, then double-click:
+
+- **Windows:** `Start Roundworks.bat`
+- **macOS:** `Start Roundworks.command` (the first time: right-click → Open)
+
+The first start installs everything that is missing (Python, FFmpeg, COLMAP, Brush) and opens the app at `http://127.0.0.1:8790/`. Step-by-step guide: [INSTALLATION.md](INSTALLATION.md).
+
+**Updates:** download the newer release and unzip it over the old folder. Settings, projects and the installed programs are kept.
+
+## Tips
+
+- **1–2 frames per second** is plenty at walking speed.
+- **Film with the normal colour profile**, not D-Log M, and choose *Colour profile → Normal colours*.
+- Walk through the space while filming: positions and depth need movement.
+- Every setting has a small **i** next to it that explains what it does.
+
+## What you get
+
+A project folder with the images (`images/`), the masks (`masks/`) and the COLMAP model (`sparse/0/`). Open it in Brush or LichtFeld Studio, or let Roundworks start the training.
+
+![Four undistorted views from one frame (up, front, right, down); the masked area, where the person filming would be, is shown in dark red](docs/images/views.jpg)
+
+## Limitations
+
+- **Cameras:** DJI Osmo 360 `.OSV` files. Other 360° cameras (Insta360 `.insv`, GoPro Max) are not supported; ordinary single-lens videos work, but COLMAP has to estimate their lens, which is less exact.
+- **Systems:** macOS on Apple silicon and Windows. Intel Macs are untested, Windows less tested than macOS. Linux is not supported yet.
+- **Speed:** on a Mac, COLMAP runs on the CPU only. 30 frames × 10 views take about 3–5 minutes on an M1; long recordings take much longer. On Windows, COLMAP uses an NVIDIA GPU of the Turing generation or newer (GTX 16, RTX 20 and later); older cards fall back to the CPU.
+- **Training on a Mac:** Brush only; LichtFeld Studio needs an NVIDIA GPU.
+- **Movement:** standing still or turning on the spot gives COLMAP no depth. Walk through the space.
+
+Something not working? [Open an issue](https://github.com/Detalo/roundworks-360-splat-prep/issues/new/choose) with the log from the app. Questions and results are welcome in [Discussions](https://github.com/Detalo/roundworks-360-splat-prep/discussions).
+
+---
+
+How it works in detail (GPU use, camera rig, colour and brightness correction, lens model, command line): [docs/DETAILS.md](docs/DETAILS.md).
+
+## Licence
+
+[MIT](LICENSE). Roundworks ships none of the programs it uses. They are downloaded from their official sources on your computer (or installed by you) and keep their own licences:
+
+| Software | Used for | Licence |
+|---|---|---|
+| [FFmpeg](https://ffmpeg.org) ([Windows builds by BtbN](https://github.com/BtbN/FFmpeg-Builds)) | decoding the video | GPL |
+| [COLMAP](https://colmap.github.io) | camera poses | BSD |
+| [Brush](https://github.com/ArthurBrussee/brush) | training | Apache-2.0 |
+| [LichtFeld Studio](https://github.com/MrNeRF/LichtFeld-Studio) (optional) | training | GPL-3.0 |
+| [NumPy](https://numpy.org), [OpenCV](https://opencv.org) (via pip) | image processing | BSD / Apache-2.0 |
+| DJI *Osmo 360 D-Log M to Rec.709* LUT | colour conversion | DJI's terms, downloaded from DJI |
+
+Roundworks is an independent project, not affiliated with or endorsed by DJI. DJI and Osmo are trademarks of SZ DJI Technology Co., Ltd.
