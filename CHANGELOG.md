@@ -2,6 +2,24 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.1.0-beta.5 – pre-release
+
+Beta for testing, from the `beta/pose-check` branch. The normal download stays on 1.0.0 until
+this is finished.
+
+- **Pose check report.** A **Pose check** button next to *Run log* opens a top view of the walk
+  and the points: every frame on the camera path, marked where the check placed it again
+  (with a line from where it was), removed it, or kept it although it did not fit, and a list
+  with the reason for each. Removed points can be shown in red. It also opens for an existing
+  project folder.
+- **Point clean-up before training.** Points that miss their images by more than 2 px, whose
+  depth is unsure (rays meet at under 2°), that lie far from any other point, or right next to
+  the camera are removed from `sparse/0`; the poses stay exactly as they are. On an Osmo 360
+  walk this removed about 16 % of the points, on a drone video about 7 %.
+- **Blurred frames.** A frame less than half as sharp as the frames around it is removed
+  (within the same limits as other single frames).
+- The switch is now called **COLMAP → Check camera poses and points**.
+
 ## 1.1.0-beta.4 – pre-release
 
 Beta for testing, from the `beta/pose-check` branch. The normal download stays on 1.0.0 until

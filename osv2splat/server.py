@@ -188,6 +188,12 @@ def project_state(project):
         st["sparse"] = True
         st["registered"] = len(read_images_bin(p / "sparse" / "0" / "images.bin"))
         st["points"] = count_points(p / "sparse" / "0" / "points3D.bin")
+    pc = p / "colmap" / "posecheck.json"
+    if pc.exists():
+        try:
+            st["report"] = json.loads(pc.read_text())
+        except ValueError:
+            pass
     pj = p / "project.json"
     if pj.exists():
         try:

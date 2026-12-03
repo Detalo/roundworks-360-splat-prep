@@ -78,7 +78,10 @@ def main(argv=None):
     if st["status"] != "done":
         print("ERROR:", st["error"], file=sys.stderr)
         return 1
-    print("Done:", st["result"])
+    # the pose check report is for the app to draw; colmap/posecheck.json has it
+    result = {k: ({kk: vv for kk, vv in v.items() if kk != "report"} if isinstance(v, dict) else v)
+              for k, v in st["result"].items()}
+    print("Done:", result)
     return 0
 
 

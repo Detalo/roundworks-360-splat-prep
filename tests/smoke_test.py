@@ -97,6 +97,11 @@ level = [W0 @ q @ X for q in turns]
 tilt5 = _rotmat([np.cos(np.radians(2.5)), np.sin(np.radians(2.5)), 0, 0])        # 5° about x
 bent = level[:22] + [tilt5 @ r for r in level[22:]]
 leaning = lean(bent, turns, X, (0.0, 0.0, 1.0))
+from osv2splat.posecheck import blurred  # noqa: E402
+
+sharp = {f"f{i:05d}": 100.0 + 10 * np.sin(i) for i in range(1, 31)}
+sharp["f00012"] = 35.0
+check("pose check: blurred frame found", list(blurred(sorted(sharp), sharp)) == ["f00012"])
 check("pose check: bent model found", list(np.flatnonzero(leaning > 2.0)) == list(range(22, 30)),
       str(np.round(leaning, 1)))
 

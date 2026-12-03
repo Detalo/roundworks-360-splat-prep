@@ -347,6 +347,52 @@ input[aria-invalid=true] { border-color: var(--red); background: #f7ebe8; }
 .log pre:empty::before { content: attr(data-empty); color: var(--ink-3); font-family: var(--font); }
 .log pre .e { color: var(--red-ink); font-weight: 600; }
 
+/* pose check report: a survey sheet of the walk, red marks where the check intervened */
+.report { height: min(66vh, 600px); }
+.report-sum { font-weight: 400; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.report .log-head .check { margin-left: auto; }
+.report-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 320px; }
+#report-map { width: 100%; height: 100%; display: block; background: var(--paper); border-right: 1px solid var(--rule-soft); }
+.r-points { stroke: var(--ink-3); stroke-opacity: 0.32; stroke-width: 2.2; stroke-linecap: round; }
+.r-dropped { stroke: var(--red); stroke-opacity: 0.4; stroke-width: 2.2; stroke-linecap: round; }
+.r-path { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-linejoin: round; }
+.r-dot { fill: var(--ink); stroke: var(--paper); stroke-width: 1.5; }
+.r-confirmed .r-dot { fill: var(--ok); }
+.r-placed .r-dot { fill: var(--red); }
+.r-doubtful .r-dot { fill: var(--paper); stroke: var(--warn); stroke-width: 2.5; }
+.r-was { fill: none; stroke: var(--red); stroke-width: 1.5; stroke-dasharray: 2 2.5; }
+.r-move { stroke: var(--red); stroke-width: 1.2; stroke-dasharray: 4 3; }
+.r-cross { stroke: var(--red-ink); stroke-width: 2.5; stroke-linecap: round; }
+.r-label { font: 600 13px var(--font); fill: var(--ink-2); }
+.r-frame { transition: opacity 140ms ease; }
+.r-frame.hot .r-dot, .r-frame.hot .r-cross { stroke: var(--ink); stroke-width: 3; }
+.r-frame.hot .r-dot { r: 9; }
+.report-side { overflow: auto; padding: 12px 20px 16px; display: flex; flex-direction: column; gap: 14px; }
+.report-key { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; font-size: 12px; color: var(--ink-2); }
+.report-key li { display: flex; align-items: center; gap: 7px; }
+.report-key i { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; background: var(--ink); }
+.report-key .k-confirmed { background: var(--ok); }
+.report-key .k-placed { background: var(--red); }
+.report-key .k-removed { background: none; border-radius: 0; background-image: linear-gradient(45deg, transparent 42%, var(--red-ink) 42% 58%, transparent 58%), linear-gradient(-45deg, transparent 42%, var(--red-ink) 42% 58%, transparent 58%); }
+.report-key .k-doubtful { background: var(--paper); box-shadow: inset 0 0 0 2px var(--warn); }
+.report-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.report-list li { display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; border-radius: var(--radius); font-size: 13px; cursor: default; }
+.report-list li b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.report-list li span { color: var(--ink-2); font-size: 12px; }
+.report-list li[data-status=removed] b { color: var(--red-ink); }
+.report-list li[data-status=placed] b { color: var(--red-ink); }
+.report-list li[data-status=confirmed] b { color: var(--ok); }
+.report-list li[data-status=doubtful] b { color: var(--warn); }
+.report-list li:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.report-list .r-none { color: var(--ok); font-weight: 600; padding-inline: 0; }
+@media (hover: hover) and (pointer: fine) { .report-list li[data-key]:hover { background: var(--paper-sunk); } }
+.report-facts { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 12px; border-top: 1px solid var(--rule-soft); padding-top: 12px; }
+.report-facts dt { color: var(--ink-3); }
+.report-facts dd { margin: 0; color: var(--ink-2); }
+.btn-log[data-alert=warn] { border-color: var(--warn); }
+.btn-log[data-alert=warn] .count { background: var(--warn); color: #fff; }
+@media (max-width: 900px) { .report-body { grid-template-columns: 1fr; grid-template-rows: minmax(220px, 1fr) auto; } #report-map { border-right: 0; border-bottom: 1px solid var(--rule-soft); } }
+
 .result { display: flex; align-items: center; gap: 16px; padding: 10px 20px; border-top: 1px solid var(--rule-soft); background: var(--paper-raised); }
 .result p { margin: 0; flex: 1; min-width: 0; }
 .result[data-kind=error] p { color: var(--red-ink); font-weight: 600; }

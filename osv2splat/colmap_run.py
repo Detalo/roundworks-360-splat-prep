@@ -318,6 +318,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     work.mkdir(exist_ok=True)
     from .posecheck import PoseCheck, restore_removed
     restore_removed(project, log)  # frames an earlier pose check removed get their chance again
+    (work / "posecheck.json").unlink(missing_ok=True)
     if not (work / "views.json").exists():
         raise RuntimeError("This project has no frames yet. Run the Frames stage first.")
     meta = json.loads((work / "views.json").read_text())
@@ -561,4 +562,4 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     return {"registered": reg, "total": total_images, "points": pts, "models": n_models,
             "rig": "none" if rig_warning or video else ("refined" if refine_state["refine"] == "1" else "fixed"),
             "motion": check["motion"], "warning": warning,
-            "replaced": len(pose.replaced), "removed": len(pose.removed)}
+            "replaced": len(pose.replaced), "removed": len(pose.removed), "report": pose.report}

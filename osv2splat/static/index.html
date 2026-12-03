@@ -174,7 +174,7 @@
           </label>
         </div>
         <div class="checks">
-          <label class="check"><input type="checkbox" id="pose-check" checked> Check the camera path</label>
+          <label class="check"><input type="checkbox" id="pose-check" checked> Check camera poses and points</label>
         </div>
         <p class="note" id="colmap-note"></p>
       </fieldset>
@@ -220,6 +220,28 @@
 </main>
 
 <footer class="strip" aria-label="Status">
+  <div class="log report" id="report-drawer" hidden>
+    <div class="log-head">
+      <span id="report-title">Pose check</span>
+      <span class="report-sum" id="report-sum"></span>
+      <label class="check"><input type="checkbox" id="report-dropped" checked> Removed points</label>
+      <button type="button" class="btn btn-quiet btn-sm" id="btn-close-report">Close</button>
+    </div>
+    <div class="report-body">
+      <svg id="report-map" role="img" aria-labelledby="report-title" preserveAspectRatio="xMidYMid meet"></svg>
+      <div class="report-side">
+        <ul class="report-key" aria-label="Legend">
+          <li><i class="k-ok"></i>Fits</li>
+          <li><i class="k-confirmed"></i>Checked again, fits</li>
+          <li><i class="k-placed"></i>Placed again</li>
+          <li><i class="k-removed"></i>Removed</li>
+          <li><i class="k-doubtful"></i>Does not fit, kept</li>
+        </ul>
+        <ol class="report-list" id="report-list"></ol>
+        <dl class="report-facts" id="report-facts"></dl>
+      </div>
+    </div>
+  </div>
   <div class="log" id="log-drawer" hidden>
     <div class="log-head">
       <span>Run log</span>
@@ -240,6 +262,7 @@
       <div class="run-stages" id="run-stages"><span class="idle">Not started</span></div>
       <div class="run-actions">
         <button type="button" class="btn btn-danger btn-sm" id="btn-cancel" hidden>Cancel run</button>
+        <button type="button" class="btn btn-sm btn-log" id="btn-report" hidden aria-expanded="false" aria-controls="report-drawer"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 12.5 6 7l3 3 4.5-6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="7" r="1.3" fill="currentColor"/><circle cx="9" cy="10" r="1.3" fill="currentColor"/></svg>Pose check<span class="count" id="report-count" hidden></span></button>
         <button type="button" class="btn btn-sm btn-log" id="btn-log" aria-expanded="false" aria-controls="log-drawer"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 3.5h11M2.5 6.5h11M2.5 9.5h7M2.5 12.5h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Run log<span class="count" id="log-count" hidden></span></button>
       </div>
     </div>

@@ -52,6 +52,7 @@ ATT_FIT_MAX = 1.5        # orientation data that fits COLMAP worse than this (me
 BEND_MAX_DEG = 2.0       # a stretch of the model leaning further than this from the rest is bent
 FEW_POINTS = 0.2         # a frame held by fewer points than this share of a normal frame is weak
 MISS_PX = 3.0            # a frame whose points miss it by more than this (median) is wrong
+BLURRY = 0.5             # a frame less sharp than this share of the frames around it is blurred
 ATT_WINDOW = 5           # frames on either side that align the camera's attitude locally (drift)
 OFF_PATH = 0.75          # this share of a local step off the expected position: placed again
 MAX_OUTLIERS = 0.10      # at most this share of the frames is removed as single outliers
@@ -258,6 +259,44 @@ def frame_support(model: Path):
     return {k: (seen[k], float(np.median(miss[k])) if miss.get(k) else 0.0) for k in seen}
 
 
+def frame_sharpness(project: Path, keys):
+    """- sharpness of every frame (variance of the Laplacian inside the mask, half size, median over
+      its views); comparable between frames of one project only"""
+    import cv2
+    from .tools import imread
+    out = {}
+    for img in (project / "images").glob("*/*.jpg"):
+        key = frame_key(img.name)
+        if key not in keys:
+            continue
+        g = imread(img, cv2.IMREAD_GRAYSCALE)
+        if g is None:
+            continue
+        g = cv2.resize(g, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        lap = cv2.Laplacian(g, cv2.CV_32F)
+        mask = project / "masks" / img.parent.name / (img.stem + ".png")
+        m = imread(mask, cv2.IMREAD_GRAYSCALE) if mask.exists() else None
+        if m is not None:
+            m = cv2.resize(m, (g.shape[1], g.shape[0]), interpolation=cv2.INTER_NEAREST) > 127
+        v = float(lap[m].var()) if m is not None and m.sum() > 100 else float(lap.var())
+        out.setdefault(key, []).append(v)
+    return {k: float(np.median(v)) for k, v in out.items()}
+
+
+def blurred(keys, sharp):
+    """- {frame key: share of the sharpness around it} for frames under BLURRY; walking speed and
+      light change slowly, so a frame is compared with the five on either side"""
+    vals = [sharp.get(k) for k in keys]
+    out = {}
+    for i, v in enumerate(vals):
+        near = [x for x in vals[max(0, i - 5):i] + vals[i + 1:i + 6] if x]
+        if v is not None and len(near) >= 4:
+            share = v / max(float(np.median(near)), 1e-9)
+            if share < BLURRY:
+                out[keys[i]] = share
+    return out
+
+
 def parts(n, breaks):
     """- frame ranges between breaks, largest first"""
     edges = [0, *[b + 1 for b in breaks], n]
@@ -306,6 +345,13 @@ class PoseCheck:
         self.replaced = []  # frame keys that moved when placed again
         self.warning = None
         self.step = 0
+        self.cloud = None
+        self.report = None
+        self.dropped = np.zeros((0, 3))
+        self.confirmed = []  # placed again at the same position
+        self.kept_wrong = {}  # did not fit, kept because removing them would take too many
+        self.lean_max = None
+        self.att_label = None
 
     def _colmap(self, *args):
         run_cmd([self.colmap, *args], self.log, self.cancel, env=self.env)
@@ -356,6 +402,7 @@ class PoseCheck:
         self.log(f"Pose check: comparing every frame with the camera's own orientation ({label}, "
                  f"matches COLMAP to {fit:.1f}° on average).")
         self.up = up
+        self.att_label = f"{label}, matches COLMAP to {fit:.1f}°"
         return best
 
     def inspect(self, model: Path):
@@ -404,8 +451,33 @@ class PoseCheck:
         return out if (out / "points3D.bin").exists() else model
 
     def run(self, model: Path) -> Path:
-        """- checked model (model itself if nothing changed)"""
-        return self._check(model)
+        """- checked model (model itself if nothing changed), points cleaned; writes the report"""
+        before = frame_path(model, self.times)
+        model = self._check(model)
+        model = self._clean(model)
+        self.write_report(before, model)
+        return model
+
+    def _clean(self, model: Path) -> Path:
+        """- points that would start the splat in the wrong place removed (cloud.py)"""
+        from . import cloud
+        keys, _, C, _ = frame_path(model, self.times)
+        if len(keys) < 2:
+            return model
+        step = float(np.median(np.linalg.norm(np.diff(C, axis=0), axis=1)))
+        try:
+            out, counts, total, self.dropped = cloud.clean(model, self.work, self._colmap, C, step)
+        except RuntimeError as e:
+            self.log(f"Point clean-up skipped: {str(e).splitlines()[0]}")
+            return model
+        self.cloud = {"total": total, "removed": counts}
+        n = sum(counts.values())
+        if n:
+            self.log(f"Point clean-up: removed {n} of {total} points ({n / max(total, 1):.1%}): "
+                     + ", ".join(f"{v} {k}" for k, v in counts.items()) + ".")
+        else:
+            self.log(f"Point clean-up: all {total} points kept.")
+        return out
 
     def _check(self, model: Path) -> Path:
         if self.work.exists():
@@ -444,10 +516,18 @@ class PoseCheck:
                 if self.replaced:
                     self.log("Placed again at a new position: " + ", ".join(self._when(k) for k in self.replaced))
                 kept = [k for k in check if k in keys2 and k not in bad and k not in self.replaced]
+                self.confirmed = kept
                 if kept:
                     self.log("Placed again at the same position, so it fits the model: "
                              + ", ".join(self._when(k) for k in kept))
                 model = self._remove(placed, keys, bad, keep_if_too_many=placed)
+
+        # 1b) blurred frames: placing them again does not make them sharp
+        keys = frame_path(model, self.times)[0]
+        blur = blurred(keys, frame_sharpness(self.project, set(keys)))
+        if blur:
+            model = self._remove(model, keys, {k: f"blurred ({v:.0%} as sharp as the frames around it)"
+                                               for k, v in blur.items()}, keep_if_too_many=model)
 
         # 2) breaks: keep the largest part
         keys, _, _, _, breaks = self.inspect(model)
@@ -473,6 +553,7 @@ class PoseCheck:
             _, _, X = attitude_residuals(R, Q)
             tilt = lean(R, Q, X, self.up)
             worst = float(np.nanmax(tilt)) if np.any(~np.isnan(tilt)) else 0.0
+            self.lean_max = worst
             bent = [keys[i] for i in np.flatnonzero(tilt > BEND_MAX_DEG)]
             if not bent:
                 self.log(f"Pose check: the model is not bent (no stretch leans more than {worst:.1f}° "
@@ -500,6 +581,7 @@ class PoseCheck:
             # frames COLMAP could not place again are gone from that model either way: say so
             there = set(frame_path(keep_if_too_many, self.times)[0])
             self.removed.update({k: r for k, r in bad.items() if k not in there})
+            self.kept_wrong.update({k: r for k, r in bad.items() if k in there})
             return keep_if_too_many
         self.removed.update(bad)
         self.log("Pose check: removing " + ", ".join(self._when(k) for k in bad))
@@ -524,6 +606,67 @@ class PoseCheck:
         (dst / "removed_frames.txt").write_text(
             "Frames the pose check removed from the model. Their images and masks are in this folder;\n"
             "running COLMAP again puts them back first.\n\n" + "\n".join(lines) + "\n")
+
+    def write_report(self, before, model: Path):
+        """- colmap/posecheck.json: a top view of the camera path and the points, with what the check did
+          to every frame, for the app to draw"""
+        from .colmap_run import read_points_xyz
+        keys0, t0, C0, _ = before
+        keys1, _, C1, R1 = frame_path(model, self.times)
+        if not len(keys0):
+            return
+        # top view: "up" from the camera's gravity-levelled orientation, else the flattest axis of the path
+        up, source = None, "estimated from the camera path"
+        if self.attitude and self.up is not None and len(keys1) >= MIN_CHECK_FRAMES:
+            Q = [self.attitude.get(k) for k in keys1]
+            _, _, X = attitude_residuals(R1, Q)
+            ups = [R1[i] @ X.T @ Q[i].T @ np.asarray(self.up) for i in range(len(keys1)) if Q[i] is not None]
+            if ups:
+                up, source = np.mean(ups, axis=0), "gravity, from the camera"
+        allc = np.vstack([C0, C1]) if len(C1) else C0
+        mid = allc.mean(axis=0)
+        _, _, Vt = np.linalg.svd(allc - mid)
+        if up is None:
+            up = Vt[2]
+        up = up / np.linalg.norm(up)
+        a = Vt[0] - (Vt[0] @ up) * up
+        if np.linalg.norm(a) < 1e-9:
+            a = np.cross(up, [1.0, 0, 0])
+        a /= np.linalg.norm(a)
+        b = np.cross(up, a)
+        flat = lambda P: np.round(np.c_[(P - mid) @ a, (P - mid) @ b], 4).tolist()  # noqa: E731
+        pos0 = dict(zip(keys0, flat(C0)))
+        pos1 = dict(zip(keys1, flat(C1))) if len(C1) else {}
+        frames = []
+        for k, t in zip(keys0, t0):
+            f = {"key": k, "time": float(t), "x": None, "y": None, "status": "ok", "reason": ""}
+            if k in self.removed:
+                f.update(status="removed", reason=self.removed[k])
+                f["x"], f["y"] = pos0[k]
+            else:
+                f["x"], f["y"] = pos1.get(k, pos0[k])
+                if k in self.kept_wrong:
+                    f.update(status="doubtful", reason=self.kept_wrong[k] + "; kept")
+                elif k in self.replaced:
+                    f.update(status="placed", reason="placed again at a new position")
+                    f["from"] = pos0[k]
+                elif k in self.confirmed:
+                    f.update(status="confirmed", reason="checked again, it fits")
+            frames.append(f)
+        pts = read_points_xyz(model / "points3D.bin")
+        rng = np.random.default_rng(0)
+        sample = lambda P, n: P[rng.choice(len(P), n, replace=False)] if len(P) > n else P  # noqa: E731
+        self.report = {
+            "frames": frames,
+            "points": flat(sample(pts, 4000)) if len(pts) else [],
+            "dropped": flat(sample(self.dropped, 1500)) if len(self.dropped) else [],
+            "up": source,
+            "orientation": self.att_label,
+            "lean_max": self.lean_max,
+            "cloud": self.cloud,
+            "warning": self.warning,
+        }
+        (self.project / "colmap" / "posecheck.json").write_text(json.dumps(self.report))
 
     def summary(self) -> str:
         parts_ = []
