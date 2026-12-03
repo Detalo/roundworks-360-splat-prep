@@ -2,9 +2,10 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
-## 1.1.0-beta.1 – beta, not released yet
+## 1.1.0-beta.1 – pre-release
 
-Test version on the `beta/pose-check` branch. Feedback welcome in Discussions or an issue.
+Beta for testing, from the `beta/pose-check` branch. The normal download stays on 1.0.0 until
+this is finished. Feedback welcome in Discussions or an issue.
 
 - **Pose check after COLMAP.** Follows the camera path in recording order and looks for frames that
   do not fit. A single frame off the path is placed again on its own against the rest of the model;

@@ -4,7 +4,8 @@
     python scripts/make_release.py --publish   also tag v<version>, push the tag and create the release
 
 The version comes from osv2splat/__init__.py; the release notes are that version's section
-of CHANGELOG.md.
+of CHANGELOG.md. A version like 1.1.0-beta.1 is published from its beta/ branch as a GitHub
+pre-release: the latest-release links, the zip download and install-mac.sh skip it.
 """
 from __future__ import annotations
 
@@ -59,7 +60,13 @@ def main(argv=None):
     if not a.publish:
         print("Release notes:\n\n" + body)
         return
-    if git("rev-parse", "--abbrev-ref", "HEAD") != "main":
+    # betas: pre-release from a beta/ branch, never shown as the latest release;
+    # finished versions: from main only
+    beta = "-beta." in v
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    if beta and not branch.startswith("beta/"):
+        sys.exit("Publish a beta version from its beta/ branch.")
+    if not beta and branch != "main":
         sys.exit("Publish from main only.")
     tag = f"v{v}"
     git("tag", "-a", tag, "-m", f"Roundworks {v}")
@@ -67,9 +74,10 @@ def main(argv=None):
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
         f.write(body)
     subprocess.run(["gh", "release", "create", tag, str(out), "--title", f"Roundworks {v}",
-                    "--notes-file", f.name, "--verify-tag"], cwd=ROOT, check=True)
+                    "--notes-file", f.name, "--verify-tag",
+                    *(["--prerelease", "--latest=false"] if beta else [])], cwd=ROOT, check=True)
     Path(f.name).unlink()
-    print(f"Published {tag}.")
+    print(f"Published {tag}" + (" as a pre-release." if beta else "."))
 
 
 if __name__ == "__main__":
