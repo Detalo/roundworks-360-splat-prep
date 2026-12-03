@@ -24,7 +24,7 @@ def git(*args):
 
 
 def version():
-    m = re.search(r'__version__\s*=\s*"(\d+\.\d+\.\d+)"', (ROOT / "osv2splat" / "__init__.py").read_text())
+    m = re.search(r'__version__\s*=\s*"(\d+\.\d+\.\d+(?:-beta\.\d+)?)"', (ROOT / "osv2splat" / "__init__.py").read_text())
     if not m:
         sys.exit("No version in osv2splat/__init__.py")
     return m.group(1)

@@ -2,6 +2,19 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.1.0-beta.1 – beta, not released yet
+
+Test version on the `beta/pose-check` branch. Feedback welcome in Discussions or an issue.
+
+- **Pose check after COLMAP.** Follows the camera path in recording order and looks for frames that
+  do not fit. A single frame off the path is placed again on its own against the rest of the model;
+  if it is still off, it is removed. When the path breaks into two parts, the smaller part is removed
+  (up to a third of the frames; beyond that only a warning). Removed images and masks move to
+  `images_removed/`, with the reason for each frame in `removed_frames.txt`; running COLMAP again
+  puts them back first.
+- Existing projects can be checked from the command line: `python -m osv2splat.posecheck PROJECT`
+  (`--dry-run` only reports).
+
 ## 1.0.0 – 2026-12-03
 
 First public release.

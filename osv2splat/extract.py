@@ -239,7 +239,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
     cmsk_dir = project / "colmap" / "masks"
     brush_dir = img_dir / "masks"
     # remove the output of an earlier extraction so old frames and views don't linger
-    for d in (img_dir, msk_dir, cmsk_dir):
+    for d in (img_dir, msk_dir, cmsk_dir, project / "images_removed"):
         if d.exists():
             shutil.rmtree(d)
     brush_dir.mkdir(parents=True, exist_ok=True)

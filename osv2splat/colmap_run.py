@@ -5,6 +5,7 @@
 - own pair list from the view directions instead of COLMAP's sequential matcher
 - GPU steps fall back to the CPU; global mapper falls back to the incremental one
 - refined rig is checked and solved again fixed if implausible
+- frames off the camera path are placed again or removed (posecheck.py)
 """
 from __future__ import annotations
 
@@ -315,6 +316,8 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
             attempt("0")
     work = project / "colmap"
     work.mkdir(exist_ok=True)
+    from .posecheck import PoseCheck, restore_removed
+    restore_removed(project, log)  # frames an earlier pose check removed get their chance again
     if not (work / "views.json").exists():
         raise RuntimeError("This project has no frames yet. Run the Frames stage first.")
     meta = json.loads((work / "views.json").read_text())
@@ -526,14 +529,24 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
                    "the space and use a longer time range.")
         log("Warning: " + warning)
 
+    stage("mapping", 0.99, "Checking the camera path…")
+    pose = PoseCheck(project, db, log, cancel)
+    best = pose.run(best)
+    if pose.warning:
+        warning = (warning + " " if warning else "") + pose.warning
+
     out = project / "sparse" / "0"
     if out.exists():
         shutil.rmtree(out)
     out.parent.mkdir(exist_ok=True)
     shutil.copytree(best, out)
+    pose.move_removed()
+    shutil.rmtree(pose.work, ignore_errors=True)
+    reg = len(read_images_bin(out / "images.bin"))
     pts = count_points(out / "points3D.bin")
     log(f"Model: {reg} of {total_images} images registered, {pts} 3D points"
-        + (f" ({n_models} partial models, kept the largest)" if n_models > 1 else ""))
+        + (f" ({n_models} partial models, kept the largest)" if n_models > 1 else "")
+        + (f"; pose check: {pose.summary()}" if pose.summary() else ""))
     try:
         _run([colmap, "model_converter", "--input_path", out, "--output_path", project / "points3D.ply",
                  "--output_type", "PLY"], log, cancel)
@@ -544,4 +557,5 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
         warning = rig_warning + (" " + warning if warning else "")
     return {"registered": reg, "total": total_images, "points": pts, "models": n_models,
             "rig": "none" if rig_warning or video else ("refined" if refine_state["refine"] == "1" else "fixed"),
-            "motion": check["motion"], "warning": warning}
+            "motion": check["motion"], "warning": warning,
+            "replaced": len(pose.replaced), "removed": len(pose.removed)}

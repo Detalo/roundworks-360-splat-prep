@@ -12,7 +12,7 @@ Background for anyone who wants to know exactly what Roundworks does. For gettin
 2. **Mask.** Paint over yourself (and anything else that moves with the camera) on the stitched 360° preview. One mask applies to every frame.
 3. **Frames.** Samples N frames per second and keeps the sharpest of every few candidates to reduce motion blur.
 4. **Views.** Reprojects each lens into several undistorted pinhole views (Light: 3, Standard: 5, Dense: 9 per lens). Views that are mostly masked are skipped.
-5. **COLMAP.** Extracts features (respecting the mask), registers all views of one frame as a rigid **camera rig**, matches only views that look in similar directions, and solves poses with the global (or incremental) mapper. The largest model is written to `sparse/0`.
+5. **COLMAP.** Extracts features (respecting the mask), registers all views of one frame as a rigid **camera rig**, matches only views that look in similar directions, and solves poses with the global (or incremental) mapper. The largest model is checked for frames off the camera path (see [Pose check](#pose-check)) and written to `sparse/0`.
 6. **Training.** Starts Brush or LichtFeld Studio on the project folder.
 
 ## Installed programs
@@ -79,6 +79,7 @@ Use a full path to a new folder, an empty one, or one this tool made before (it 
   images/masks/<view>_f00001.png    masks where Brush looks for them (black = ignore)
   masks/<view>/<view>_f00001.png    the same masks in the usual dataset place
   sparse/0/                         COLMAP model: cameras, images, points3D, rigs, frames (.bin)
+  images_removed/                   frames the pose check took out, with removed_frames.txt (only if any)
   points3D.ply                      sparse point cloud for a quick look
   colmap/                           database, rig.json, pairs.txt, image_list.txt, COLMAP masks, views.json
   splat/                            trainer output (Brush saves halfway and at the end)
@@ -104,6 +105,23 @@ COLMAP may *refine* the rig (mainly the few-centimetre gap between the lenses, w
 - With fewer than 15 frames the rig stays fixed.
 - After solving, the tool checks the refined rig. If the lenses drift more than half a frame step apart, or a view turns more than 1.5°, it solves again with the rig fixed.
 - If the camera moved less than 30 % of its distance to the surroundings, the result warns: depth and positions need movement, and a rig cannot replace that.
+
+## Pose check
+
+*Beta (1.1.0-beta.1).* After solving, the tool follows the camera path in recording order (one position per frame, the rig's views move together) and looks at the speed between neighbouring frames, per second of video, so uneven frame spacing does not count. A step at least 3× faster than the steps both before and after it is a **jump**. Standing still or speeding up does not count: a change of pace is matched on one side.
+
+- **One frame off the path**, out and back again: the frame is taken out of the model (`colmap image_deleter`) and placed again on its own against the fixed rest of the model (`colmap image_registrator`, about a second). This is a different method than the mapper's, so it can land elsewhere. If it is still off the path, or cannot be placed, it is removed.
+- **A break**, after which the path goes on normally: the model consists of two parts that do not fit together. Placing one frame again does not help there, so the smaller part is removed, as long as it is at most a third of the frames. Beyond that the result only warns.
+- Limits: the check needs at least 8 frames. It never removes two neighbouring frames as single outliers and at most 10 % of the frames that way; more than that means the whole model is unreliable, and it only warns.
+
+Removed frames are left out of `sparse/0`, their images and masks move to `images_removed/`, and `images_removed/removed_frames.txt` lists each frame with its time and the reason. The log and the result line say how many were placed again or removed. Running COLMAP again puts everything back first. Running the Frames stage again deletes `images_removed/`.
+
+For projects made before the check existed:
+
+```bash
+.venv/bin/python -m osv2splat.posecheck <project>            # check, rewrite sparse/0
+.venv/bin/python -m osv2splat.posecheck <project> --dry-run  # only report
+```
 
 
 ## Performance notes

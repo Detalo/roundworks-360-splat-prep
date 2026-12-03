@@ -877,7 +877,9 @@ function finishJob(s) {
     const parts = [];
     const r = s.result;
     if (r.extract) parts.push(`${nf.format(r.extract.images)} images from ${nf.format(r.extract.frames)} frames`);
-    if (r.colmap) parts.push(`COLMAP placed ${nf.format(r.colmap.registered)} of ${nf.format(r.colmap.total)} images (${Math.round((r.colmap.registered / Math.max(1, r.colmap.total)) * 100)} %), ${nf.format(r.colmap.points)} points` + (r.colmap.models > 1 ? `, largest of ${r.colmap.models} partial models` : ""));
+    if (r.colmap) parts.push(`COLMAP placed ${nf.format(r.colmap.registered)} of ${nf.format(r.colmap.total)} images (${Math.round((r.colmap.registered / Math.max(1, r.colmap.total)) * 100)} %), ${nf.format(r.colmap.points)} points` + (r.colmap.models > 1 ? `, largest of ${r.colmap.models} partial models` : "")
+      + (r.colmap.replaced ? `, ${nf.format(r.colmap.replaced)} frame(s) placed again` : "")
+      + (r.colmap.removed ? `, ${nf.format(r.colmap.removed)} frame(s) off the camera path removed` : ""));
     if (r.train) parts.push(`${r.train.trainer === "lichtfeld" ? "LichtFeld Studio" : "Brush"} is training in its own window`);
     txt.textContent = parts.join(" · ") + ".";
     if (r.colmap && !r.train) $("btn-train").hidden = false;

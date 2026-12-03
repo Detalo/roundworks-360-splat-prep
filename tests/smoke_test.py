@@ -39,7 +39,7 @@ for m in pkgutil.iter_modules(osv2splat.__path__):
         check(f"import osv2splat.{m.name}", False, repr(e))
 
 # 2. version number format
-check("version format", re.fullmatch(r"\d+\.\d+\.\d+", osv2splat.__version__) is not None, osv2splat.__version__)
+check("version format", re.fullmatch(r"\d+\.\d+\.\d+(-beta\.\d+)?", osv2splat.__version__) is not None, osv2splat.__version__)
 
 # 3. downloads are checked against their SHA-256 (offline, via a file:// URL)
 import hashlib  # noqa: E402
@@ -62,7 +62,25 @@ with tempfile.TemporaryDirectory() as tmp:
         left = [p.name for p in Path(tmp).iterdir() if p.name.startswith("bad")]
         check("download with wrong checksum refused", not left, f"left behind: {left}")
 
-# 4. the server starts and answers
+# 4. the pose check tells single outliers from breaks, and ignores standing still
+import numpy as np  # noqa: E402
+
+from osv2splat.posecheck import find_problems  # noqa: E402
+
+rng = np.random.default_rng(0)
+speed = rng.uniform(0.3, 1.5, 30)
+speed[10:16] = 0.01  # stands still for a while
+t = np.arange(30.0)
+path = np.c_[np.cumsum(speed), rng.normal(0, 0.05, 30), np.zeros(30)]
+check("pose check: clean path passes", find_problems(t, path) == ([], []), find_problems(t, path))
+off = path.copy()
+off[20] += [0, 5, 0]
+check("pose check: single outlier found", find_problems(t, off) == ([20], []), find_problems(t, off))
+cut = path.copy()
+cut[22:] += [6, 0, 0]
+check("pose check: break found", find_problems(t, cut) == ([], [21]), find_problems(t, cut))
+
+# 5. the server starts and answers
 env = dict(os.environ, OSV2SPLAT_NO_BROWSER="1", OSV2SPLAT_PORT="8890", PYTHONUNBUFFERED="1")
 srv = subprocess.Popen([sys.executable, "-m", "osv2splat.server"], cwd=str(ROOT), env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
