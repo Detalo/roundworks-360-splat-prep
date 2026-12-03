@@ -41,6 +41,7 @@ MIN_CHECK_FRAMES = 8     # fewer frames say nothing about what a normal step is
 JUMP = 3.0               # a step faster than this many times the steps around it is a jump
 WINDOW = 4               # steps on either side that set the local speed
 ROT_MAX_DEG = 2.0        # COLMAP vs the camera's attitude; clean models agree within ~1°
+ATT_FIT_MAX = 1.5        # orientation data that fits COLMAP worse than this (median) is not used
 ATT_WINDOW = 5           # frames on either side that align the camera's attitude locally (drift)
 OFF_PATH = 0.75          # this share of a local step off the expected position: placed again
 MAX_OUTLIERS = 0.10      # at most this share of the frames is removed as single outliers
@@ -138,11 +139,12 @@ def attitude_residuals(R, Q):
     - camera and COLMAP differ by a fixed turn on each side: R ≈ W · Q · X. X (body to view) is
       solved once; W (COLMAP world to the camera's world) per frame from its neighbours, without the
       frame itself, so slow gyro drift does not count
-    - nan where either is missing"""
+    - returns (residuals, fit): nan where either is missing; fit = median over all frames
+      (inf when too few frames have both)"""
     ok = [i for i in range(len(R)) if R[i] is not None and Q[i] is not None]
     res = np.full(len(R), np.nan)
     if len(ok) < MIN_CHECK_FRAMES:
-        return res
+        return res, float("inf")
     best = None
     for perm in itertools.permutations(range(3)):   # every axis order as a start, the best one wins
         for signs in itertools.product((1.0, -1.0), repeat=3):
@@ -166,7 +168,7 @@ def attitude_residuals(R, Q):
         near = [i for i in ok if i != k and abs(i - k) <= ATT_WINDOW]
         W = _so3(sum(R[i] @ X.T @ Q[i].T for i in near))
         res[k] = _angle(R[k], W @ Q[k] @ X)
-    return res
+    return res, float(np.nanmedian(res))
 
 
 def parts(n, breaks):
@@ -175,25 +177,26 @@ def parts(n, breaks):
     return sorted((range(a, b) for a, b in zip(edges, edges[1:]) if b > a), key=len, reverse=True)
 
 
-def load_attitude(project: Path, times: dict):
-    """- {frame key: attitude matrix} from the recording, or None (ordinary video, file moved, no data)"""
+def load_attitudes(project: Path, times: dict):
+    """- (source label, [{frame key: orientation}, ...]) from the recording the project was made
+      from, or (reason, []) when there is none"""
     try:
-        from . import osv
+        from . import motion
+        from .osv import probe
         source = json.loads((project / "project.json").read_text()).get("source")
         if not source or not Path(source).is_file():
-            return None
-        info = osv.probe(source)
-        quats = osv.read_attitude(info)
+            return "the recording is no longer where the project was made from", []
+        found = motion.read_attitudes(source, probe(source).fps)
     except Exception:  # noqa: BLE001 - the check works without the camera's attitude, only less strictly
-        return None
-    if not quats:
-        return None
-    out = {}
-    for key, t in times.items():
-        i = int(round(float(t) * info.fps))
-        if 0 <= i < len(quats) and quats[i]:
-            out[key] = _rotmat(quats[i])
-    return out or None
+        return "the recording could not be read", []
+    if not found:
+        return "the recording has no orientation data", []
+    keys = list(times)
+    out = []
+    for att in found:
+        Rs = att.at([float(times[k]) for k in keys])
+        out.append({k: r for k, r in zip(keys, Rs) if r is not None})
+    return found[0].source, [c for c in out if c]
 
 
 class PoseCheck:
@@ -247,13 +250,30 @@ class PoseCheck:
     def _when(self, key):
         return f"{key} ({self.times[key]:g} s)" if key in self.times else key
 
+    def pick_attitude(self, model: Path):
+        """- the camera's own orientation per frame if the recording has some that fits COLMAP, else None"""
+        label, candidates = load_attitudes(self.project, self.times)
+        if not candidates:
+            self.log(f"Pose check: {label}; checking the camera path only.")
+            return None
+        keys, _, _, R = frame_path(model, self.times)
+        scored = [(attitude_residuals(R, [c.get(k) for k in keys])[1], c) for c in candidates]
+        fit, best = min(scored, key=lambda x: x[0])
+        if fit > ATT_FIT_MAX:
+            self.log(f"Pose check: the recording's orientation data ({label}) does not match COLMAP "
+                     f"(off by {fit:.1f}° on average), so it is not used; checking the camera path only.")
+            return None
+        self.log(f"Pose check: comparing every frame with the camera's own orientation ({label}, "
+                 f"matches COLMAP to {fit:.1f}° on average).")
+        return best
+
     def inspect(self, model: Path):
         """- (keys, centres, wrong {key: reason}, off-path keys, breaks) of one model"""
         keys, t, C, R = frame_path(model, self.times)
         outliers, breaks = find_problems(t, C)
         wrong = {keys[k]: "jumps off the camera path and back" for k in outliers}
         if self.attitude:
-            res = attitude_residuals(R, [self.attitude.get(k) for k in keys])
+            res, _ = attitude_residuals(R, [self.attitude.get(k) for k in keys])
             for k in np.flatnonzero(res > ROT_MAX_DEG):
                 wrong.setdefault(keys[k], f"turned {res[k]:.1f}° away from the camera's own orientation")
         # expected positions from the frames that are not already known to be wrong
@@ -299,10 +319,7 @@ class PoseCheck:
             self.log(f"Pose check skipped: {len(keys)} frames are too few to tell a normal step "
                      f"(needs {MIN_CHECK_FRAMES}).")
             return model
-        self.attitude = load_attitude(self.project, self.times)
-        self.log("Pose check: comparing every frame with the camera's own orientation." if self.attitude else
-                 "Pose check: no orientation data from the camera (ordinary video or recording moved); "
-                 "checking the camera path only.")
+        self.attitude = self.pick_attitude(model)
         keys, C, wrong, soft, breaks = self.inspect(model)
         if not wrong and not soft and not breaks:
             self.log(f"Pose check: all {len(keys)} frames fit.")
@@ -434,9 +451,9 @@ def main(argv=None):
         return 1
     check = PoseCheck(project, db, lambda m, verbose=False: None if verbose else print(m), threading.Event())
     if a.dry_run:
-        check.attitude = load_attitude(project, check.times)
+        check.attitude = check.pick_attitude(model)
         keys, _, wrong, soft, breaks = check.inspect(model)
-        print(f"{len(keys)} frames registered; camera orientation {'used' if check.attitude else 'not available'}.")
+        print(f"{len(keys)} frames registered.")
         for k, r in wrong.items():
             print(f"Wrong: {check._when(k)}: {r}")
         print("Far from the expected position (only placed again):", ", ".join(soft) or "none")

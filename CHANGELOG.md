@@ -2,6 +2,20 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.1.0-beta.3 – pre-release
+
+Beta for testing, from the `beta/pose-check` branch. The normal download stays on 1.0.0 until
+this is finished.
+
+- **Ordinary videos get the same pose check.** Every video is searched for orientation data the
+  camera recorded: DJI cameras (`djmd`), GoPro (`gpmd`: CORI orientation, or the gyro) and phones
+  or 360 cameras that write Google's Camera Motion Metadata (`camm`). If there is some, and it
+  matches COLMAP, frames are checked against it like an Osmo 360 recording; otherwise the check
+  uses the camera path only. Tested on Osmo 360 and DJI O4 recordings (the O4 stores no
+  orientation); GoPro and CAMM follow their published formats and are not tested on real files yet.
+- Orientation data that does not match COLMAP (off by more than 1.5° on average) is not used, so
+  data read the wrong way can only switch the check off, never remove frames.
+
 ## 1.1.0-beta.2 – pre-release
 
 Beta for testing, from the `beta/pose-check` branch. The normal download stays on 1.0.0 until

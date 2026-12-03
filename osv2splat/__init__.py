@@ -1,2 +1,2 @@
 """OSV -> Gaussian Splat."""
-__version__ = "1.1.0-beta.2"
+__version__ = "1.1.0-beta.3"

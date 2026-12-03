@@ -86,10 +86,37 @@ turns = [_so3(np.eye(3) + 0.4 * rng.normal(size=(3, 3))) for _ in range(30)]   #
 W, X = _so3(rng.normal(size=(3, 3))), _rotmat([0.5, 0.5, -0.5, 0.5])
 colmap = [W @ q @ X for q in turns]
 colmap[12] = _rotmat([np.cos(0.04), 0, np.sin(0.04), 0]) @ colmap[12]           # 4.6° off
-res = attitude_residuals(colmap, turns)
+res, fit = attitude_residuals(colmap, turns)
 check("pose check: turned frame found", list(np.flatnonzero(res > 2.0)) == [12], str(np.round(res, 2)))
+_, fit = attitude_residuals(colmap, turns[::-1])
+check("pose check: orientation data that does not match is refused", fit > 1.5, f"fit {fit:.2f}°")
 
-# 5. the server starts and answers
+# 5. motion data from other cameras, built from their published formats
+import struct  # noqa: E402
+
+from osv2splat import motion  # noqa: E402
+
+
+def klv(key, typ, size, values, fmt):
+    data = struct.pack(">" + fmt * len(values), *values)
+    return key.encode() + bytes([ord(typ), size]) + struct.pack(">H", len(data) // size) + data + b"\0" * (-len(data) % 4)
+
+
+def nest(key, body):
+    return key.encode() + b"\0\4" + struct.pack(">H", len(body) // 4) + body
+
+
+q = np.array([0.9, 0.1, -0.3, 0.3])
+q = q / np.linalg.norm(q)
+cori = klv("SCAL", "s", 2, [32767], "h") + klv("CORI", "s", 8, list(np.round(np.r_[q, q] * 32767).astype(int)), "h")
+found = motion.gpmf_streams(nest("DEVC", nest("STRM", cori)))
+vals, scal = found.get("CORI", (np.zeros((1, 4)), np.ones(1)))
+check("GoPro orientation (CORI) read", vals.shape == (2, 4) and np.allclose(vals[0] / scal[0], q, atol=1e-4),
+      str(vals))
+spin = motion.integrate_gyro(np.linspace(0, 1, 101), [[0, 0, np.pi / 2]] * 101)[-1]
+check("gyro integrated", np.allclose(spin, motion.axis_angle_matrix([0, 0, np.pi / 2]), atol=1e-6))
+
+# 6. the server starts and answers
 env = dict(os.environ, OSV2SPLAT_NO_BROWSER="1", OSV2SPLAT_PORT="8890", PYTHONUNBUFFERED="1")
 srv = subprocess.Popen([sys.executable, "-m", "osv2splat.server"], cwd=str(ROOT), env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

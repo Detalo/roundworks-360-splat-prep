@@ -55,7 +55,7 @@ Each hardware decoder is tested on the opened file. The first one that delivers 
 
 ## Ordinary videos
 
-**Ordinary videos:** MP4/MOV files from a phone or action cam open too. The frame is shown with black bars in the preview, the mask works as usual, and each frame becomes one image (long side = the image size). Lens, layout, exposure and lens-matching settings are hidden. COLMAP then works without a rig and estimates the lens itself (`SIMPLE_RADIAL`, one camera, focal length and distortion refined), with its sequential matcher. The estimated focal length can be off by 10–20 % on footage with little texture, and portrait phone clips (rotation metadata) are not tested yet.
+**Ordinary videos:** MP4/MOV files from a phone or action cam open too. The frame is shown with black bars in the preview, the mask works as usual, and each frame becomes one image (long side = the image size). Lens, layout, exposure and lens-matching settings are hidden. COLMAP then works without a rig and estimates the lens itself (`SIMPLE_RADIAL`, one camera, focal length and distortion refined), with its sequential matcher. The estimated focal length can be off by 10–20 % on footage with little texture, and portrait phone clips (rotation metadata) are not tested yet. The [pose check](#pose-check) runs on them too: it checks the camera path, and the orientation as well when the video carries the camera's own orientation data.
 
 ## Recording details
 
@@ -108,11 +108,19 @@ COLMAP may *refine* the rig (mainly the few-centimetre gap between the lenses, w
 
 ## Pose check
 
-*Beta (1.1.0-beta.2).* On by default; untick **COLMAP → Check the camera path** (command line: `--no-pose-check`) to keep the model exactly as COLMAP made it. Its aim: no frame with a wrong pose reaches the trainer, because a wrong pose shows up as an offset or a ghost in the splat. One pose per frame is checked, since the rig's views move together.
+*Beta (1.1.0-beta.3).* On by default; untick **COLMAP → Check the camera path** (command line: `--no-pose-check`) to keep the model exactly as COLMAP made it. Its aim: no frame with a wrong pose reaches the trainer, because a wrong pose shows up as an offset or a ghost in the splat. One pose per frame is checked, since the rig's views move together.
 
 **What counts as wrong:**
 
-- **Turned away from the camera's own orientation.** The Osmo 360 stores its attitude for every video frame in the recording (field 3.2.9 of the `djmd` track, fused by the camera from its gyro and accelerometer). After lining it up with COLMAP (one fixed turn between the camera body and the view, one between the two worlds, the latter per frame from its neighbours so slow gyro drift does not count), the two agree to about 0.4° and within 1° on a clean model. More than **2°** is wrong. This needs the original `.OSV` where the project was made from; ordinary videos have no such data.
+- **Turned away from the camera's own orientation.** Many cameras record how they were turned, from their gyro and accelerometer. Every recording is searched for it, the first source with data is used:
+
+  | Track | Cameras | What is read | Tested |
+  |---|---|---|---|
+  | `djmd` | DJI Osmo 360, other DJI cameras that store it | attitude quaternion per frame (field 3.2.9) | Osmo 360: matches COLMAP to ~0.3–0.4°. DJI O4 Air Unit: has no orientation there |
+  | `gpmd` | GoPro HERO8 and later; older ones via the gyro | `CORI` orientation per frame, otherwise `GYRO` integrated | format only, no real file yet |
+  | `camm` | phones and 360 cameras that write Google's Camera Motion Metadata | orientation (type 0), otherwise gyro (type 2) integrated | format only, no real file yet |
+
+  The data is lined up with COLMAP first (one fixed turn between the camera body and the view, one between the two worlds, the latter per frame from its neighbours so slow gyro drift does not count). If it then matches worse than 1.5° on average, it is not used and the log says so: data read the wrong way can only switch this check off, never remove frames. Otherwise a frame more than **2°** away is wrong. The recording must still be where the project was made from.
 - **Out and back.** The camera path is followed in recording order, as speed per second of video, so uneven frame spacing does not count. A step at least 3× faster than the steps both before and after it is a **jump**; a frame with a jump in and a jump out is wrong. Standing still or speeding up does not count: a change of pace is matched on one side.
 - **Far from the expected position.** A curve through the two frames on either side, in time, says where a frame should be. That estimate is rough (median 13 % of a step, up to 150 % where the walk changes), so a frame more than 0.75 of a step off is only placed again, never removed for that alone. Orientation can't be estimated this way at all (5° median error while turning), which is why the camera's attitude is used for it.
 
