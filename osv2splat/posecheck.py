@@ -5,6 +5,8 @@ What counts as wrong, per frame (all views of a frame move together):
   video frame (gyro + accelerometer). It agrees with COLMAP to ~0.4°; more than 2° is wrong.
 - out and back: a jump off the camera path and straight back (speed per second, so uneven frame
   spacing does not count)
+- held by too few points: fewer than 20 % of a normal frame's points, or points that miss it
+  by more than 3 px (COLMAP's own numbers; works for every video)
 - off the expected position: far from a curve through its neighbours in time. That estimate is too
   rough to delete for (median ~13 % of a step, up to ~150 % where the walk changes), so such
   frames are only placed again.
@@ -14,6 +16,10 @@ What happens:
   (image_deleter + image_registrator, about a second); still wrong -> removed
 - a jump after which the path goes on normally is a break between two parts of the model:
   the smaller part is removed, if it is at most a third of the frames, else only a warning
+- a bent model: with orientation levelled by gravity (Osmo 360), "up" mapped through every frame
+  stays put unless the model bends; frames leaning more than 2° from the rest are removed, up to
+  a third of the frames, else only a warning
+- after frames are placed again, COLMAP adds the 3D points again (poses unchanged)
 - never two neighbouring frames removed as single outliers, at most 10 % of the frames
 - removed images and masks move to images_removed/, the reasons to removed_frames.txt;
   the next COLMAP run puts them back first
@@ -28,6 +34,7 @@ import itertools
 import json
 import re
 import shutil
+import struct
 import sys
 import threading
 from pathlib import Path
@@ -42,6 +49,9 @@ JUMP = 3.0               # a step faster than this many times the steps around i
 WINDOW = 4               # steps on either side that set the local speed
 ROT_MAX_DEG = 2.0        # COLMAP vs the camera's attitude; clean models agree within ~1°
 ATT_FIT_MAX = 1.5        # orientation data that fits COLMAP worse than this (median) is not used
+BEND_MAX_DEG = 2.0       # a stretch of the model leaning further than this from the rest is bent
+FEW_POINTS = 0.2         # a frame held by fewer points than this share of a normal frame is weak
+MISS_PX = 3.0            # a frame whose points miss it by more than this (median) is wrong
 ATT_WINDOW = 5           # frames on either side that align the camera's attitude locally (drift)
 OFF_PATH = 0.75          # this share of a local step off the expected position: placed again
 MAX_OUTLIERS = 0.10      # at most this share of the frames is removed as single outliers
@@ -139,12 +149,12 @@ def attitude_residuals(R, Q):
     - camera and COLMAP differ by a fixed turn on each side: R ≈ W · Q · X. X (body to view) is
       solved once; W (COLMAP world to the camera's world) per frame from its neighbours, without the
       frame itself, so slow gyro drift does not count
-    - returns (residuals, fit): nan where either is missing; fit = median over all frames
+    - returns (residuals, fit, X): nan where either is missing; fit = median over all frames
       (inf when too few frames have both)"""
     ok = [i for i in range(len(R)) if R[i] is not None and Q[i] is not None]
     res = np.full(len(R), np.nan)
     if len(ok) < MIN_CHECK_FRAMES:
-        return res, float("inf")
+        return res, float("inf"), np.eye(3)
     best = None
     for perm in itertools.permutations(range(3)):   # every axis order as a start, the best one wins
         for signs in itertools.product((1.0, -1.0), repeat=3):
@@ -168,7 +178,84 @@ def attitude_residuals(R, Q):
         near = [i for i in ok if i != k and abs(i - k) <= ATT_WINDOW]
         W = _so3(sum(R[i] @ X.T @ Q[i].T for i in near))
         res[k] = _angle(R[k], W @ Q[k] @ X)
-    return res, float(np.nanmedian(res))
+    return res, float(np.nanmedian(res)), X
+
+
+def lean(R, Q, X, up):
+    """How far each frame's "up" leans away from the model's usual up, in degrees.
+    - the camera's world is levelled by gravity, which does not drift; mapped into COLMAP's world
+      through each frame, "up" stays put unless the model bends
+    - smoothed over two frames on either side, so a single turned frame (caught elsewhere) is no bend"""
+    ok = [i for i in range(len(R)) if R[i] is not None and Q[i] is not None]
+    out = np.full(len(R), np.nan)
+    if len(ok) < MIN_CHECK_FRAMES:
+        return out
+    ups = {i: R[i] @ X.T @ Q[i].T @ np.asarray(up, float) for i in ok}
+    mid = np.median(np.array(list(ups.values())), axis=0)
+    mid /= np.linalg.norm(mid)
+    raw = {i: float(np.degrees(np.arccos(np.clip(ups[i] @ mid, -1, 1)))) for i in ok}
+    for i in ok:
+        out[i] = float(np.median([raw[j] for j in ok if abs(j - i) <= 2]))
+    return out
+
+
+_PARAMS = {0: 3, 1: 4, 2: 4, 3: 5, 4: 8, 5: 8}   # COLMAP camera model id -> number of parameters
+
+
+def _project(model, p, Xc):
+    """- pixel positions of camera-space points for the camera models Roundworks uses"""
+    x, y = Xc[:, 0] / Xc[:, 2], Xc[:, 1] / Xc[:, 2]
+    if model == 0:
+        return np.c_[p[0] * x + p[1], p[0] * y + p[2]]
+    if model == 1:
+        return np.c_[p[0] * x + p[2], p[1] * y + p[3]]
+    r2 = x * x + y * y
+    d = 1 + p[3] * r2 + (p[4] * r2 * r2 if model == 3 else 0)
+    if model in (2, 3):
+        return np.c_[p[0] * x * d + p[1], p[0] * y * d + p[2]]
+    return None
+
+
+def frame_support(model: Path):
+    """How well COLMAP's own points hold each frame: {frame key: (points seen, median miss in px)}.
+    - a frame seen through few points is only loosely anchored, and wrong more often (the frame of
+      a real 2.5° error was held by 8 % of a normal frame's points)"""
+    cams = {}
+    with open(model / "cameras.bin", "rb") as f:
+        for _ in range(struct.unpack("<Q", f.read(8))[0]):
+            cid, kind = struct.unpack("<ii", f.read(8))
+            f.read(16)
+            cams[cid] = (kind, struct.unpack(f"<{_PARAMS.get(kind, 0)}d", f.read(8 * _PARAMS.get(kind, 0))))
+    xyz = {}
+    with open(model / "points3D.bin", "rb") as f:
+        for _ in range(struct.unpack("<Q", f.read(8))[0]):
+            pid = struct.unpack("<Q", f.read(8))[0]
+            xyz[pid] = struct.unpack("<3d", f.read(24))
+            f.read(11)
+            f.seek(struct.unpack("<Q", f.read(8))[0] * 8, 1)
+    seen, miss = {}, {}
+    obs_t = np.dtype([("x", "<f8"), ("y", "<f8"), ("id", "<i8")])
+    with open(model / "images.bin", "rb") as f:
+        for _ in range(struct.unpack("<Q", f.read(8))[0]):
+            f.read(4)
+            q = struct.unpack("<4d", f.read(32))
+            t = np.array(struct.unpack("<3d", f.read(24)))
+            cid = struct.unpack("<i", f.read(4))[0]
+            name = b""
+            while (ch := f.read(1)) != b"\x00":
+                name += ch
+            obs = np.frombuffer(f.read(24 * struct.unpack("<Q", f.read(8))[0]), dtype=obs_t)
+            key = frame_key(name.decode())
+            if key is None:
+                continue
+            obs = obs[[i in xyz for i in obs["id"]]] if len(obs) else obs
+            seen[key] = seen.get(key, 0) + len(obs)
+            kind, par = cams.get(cid, (-1, ()))
+            if len(obs) and kind in (0, 1, 2, 3):
+                X = np.array([xyz[i] for i in obs["id"]])
+                uv = _project(kind, par, X @ _rotmat(q).T + t)
+                miss.setdefault(key, []).extend(np.linalg.norm(uv - np.c_[obs["x"], obs["y"]], axis=1))
+    return {k: (seen[k], float(np.median(miss[k])) if miss.get(k) else 0.0) for k in seen}
 
 
 def parts(n, breaks):
@@ -195,8 +282,10 @@ def load_attitudes(project: Path, times: dict):
     out = []
     for att in found:
         Rs = att.at([float(times[k]) for k in keys])
-        out.append({k: r for k, r in zip(keys, Rs) if r is not None})
-    return found[0].source, [c for c in out if c]
+        frames = {k: r for k, r in zip(keys, Rs) if r is not None}
+        if frames:
+            out.append((frames, att.up))
+    return found[0].source, out
 
 
 class PoseCheck:
@@ -212,6 +301,7 @@ class PoseCheck:
         meta = json.loads((project / "colmap" / "views.json").read_text())
         self.times = {f"f{f['index']:05d}": f.get("time", f["index"]) for f in meta.get("frames", [])}
         self.attitude = None
+        self.up = None      # "up" in the camera's world, when its orientation is levelled by gravity
         self.removed = {}   # frame key -> reason
         self.replaced = []  # frame keys that moved when placed again
         self.warning = None
@@ -257,14 +347,15 @@ class PoseCheck:
             self.log(f"Pose check: {label}; checking the camera path only.")
             return None
         keys, _, _, R = frame_path(model, self.times)
-        scored = [(attitude_residuals(R, [c.get(k) for k in keys])[1], c) for c in candidates]
-        fit, best = min(scored, key=lambda x: x[0])
+        scored = [(attitude_residuals(R, [c.get(k) for k in keys])[1], c, up) for c, up in candidates]
+        fit, best, up = min(scored, key=lambda x: x[0])
         if fit > ATT_FIT_MAX:
             self.log(f"Pose check: the recording's orientation data ({label}) does not match COLMAP "
                      f"(off by {fit:.1f}° on average), so it is not used; checking the camera path only.")
             return None
         self.log(f"Pose check: comparing every frame with the camera's own orientation ({label}, "
                  f"matches COLMAP to {fit:.1f}° on average).")
+        self.up = up
         return best
 
     def inspect(self, model: Path):
@@ -273,9 +364,19 @@ class PoseCheck:
         outliers, breaks = find_problems(t, C)
         wrong = {keys[k]: "jumps off the camera path and back" for k in outliers}
         if self.attitude:
-            res, _ = attitude_residuals(R, [self.attitude.get(k) for k in keys])
+            res, _, _ = attitude_residuals(R, [self.attitude.get(k) for k in keys])
             for k in np.flatnonzero(res > ROT_MAX_DEG):
                 wrong.setdefault(keys[k], f"turned {res[k]:.1f}° away from the camera's own orientation")
+        support = frame_support(model)
+        if support:
+            usual = float(np.median([n for n, _ in support.values()]))
+            usual_miss = float(np.median([e for _, e in support.values()]))
+            for k in keys:
+                n, e = support.get(k, (0, 0.0))
+                if n < FEW_POINTS * usual:
+                    wrong.setdefault(k, f"held by only {n} points ({n / max(usual, 1):.0%} of a normal frame)")
+                elif e > max(MISS_PX, 4 * usual_miss):
+                    wrong.setdefault(k, f"its points miss it by {e:.1f} px")
         # expected positions from the frames that are not already known to be wrong
         rest = [i for i, k in enumerate(keys) if k not in wrong]
         off = off_path(t[rest], C[rest]) if len(rest) >= 3 else np.zeros(len(rest))
@@ -304,11 +405,7 @@ class PoseCheck:
 
     def run(self, model: Path) -> Path:
         """- checked model (model itself if nothing changed)"""
-        start = model
-        model = self._check(model)
-        if model != start:
-            model = self._triangulate(model)
-        return model
+        return self._check(model)
 
     def _check(self, model: Path) -> Path:
         if self.work.exists():
@@ -323,7 +420,6 @@ class PoseCheck:
         keys, C, wrong, soft, breaks = self.inspect(model)
         if not wrong and not soft and not breaks:
             self.log(f"Pose check: all {len(keys)} frames fit.")
-            return model
 
         # 1) wrong or doubtful frames: place again, remove the ones still wrong
         check = sorted(set(wrong) | set(soft), key=keys.index)
@@ -337,6 +433,7 @@ class PoseCheck:
                 bad = {k: wrong[k] + "; could not be placed again" for k in wrong}
                 model = self._remove(model, keys, bad, keep_if_too_many=model)
             else:
+                placed = self._triangulate(placed)
                 keys2, C2, wrong2, _, _ = self.inspect(placed)
                 bad = {k: (wrong2[k] if k in wrong2 else "could not be placed again") + ", also after placing it again"
                        for k in check if k not in keys2 or k in wrong2}
@@ -368,6 +465,29 @@ class PoseCheck:
                 model = self._delete(model, cut, "break")
                 for k in cut:
                     self.removed[k] = "in a smaller part of the model, cut off by a jump in the camera path"
+
+        # 3) bending: needs orientation levelled by gravity (the Osmo 360's)
+        if self.attitude and self.up is not None:
+            keys, _, _, R = frame_path(model, self.times)
+            Q = [self.attitude.get(k) for k in keys]
+            _, _, X = attitude_residuals(R, Q)
+            tilt = lean(R, Q, X, self.up)
+            worst = float(np.nanmax(tilt)) if np.any(~np.isnan(tilt)) else 0.0
+            bent = [keys[i] for i in np.flatnonzero(tilt > BEND_MAX_DEG)]
+            if not bent:
+                self.log(f"Pose check: the model is not bent (no stretch leans more than {worst:.1f}° "
+                         "against gravity).")
+            elif len(bent) > MAX_BREAK_PART * len(keys):
+                self._warn(f"The model is bent: {len(bent)} of {len(keys)} frames lean up to {worst:.1f}° away from "
+                           "the rest against gravity. Nothing was removed because that is too large a part. "
+                           "Try the Incremental mapper, or a shorter time range.")
+            else:
+                self.log(f"Pose check: the model is bent; {len(bent)} frames lean up to {worst:.1f}° away from the "
+                         "rest against gravity. Removing them.")
+                model = self._delete(model, bent, "bent")
+                for k in bent:
+                    i = keys.index(k)
+                    self.removed[k] = f"in a stretch of the model that leans {tilt[i]:.1f}° away from the rest (bent)"
         return model
 
     def _remove(self, model, order, bad, keep_if_too_many):

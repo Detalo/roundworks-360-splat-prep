@@ -2,6 +2,22 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.1.0-beta.4 – pre-release
+
+Beta for testing, from the `beta/pose-check` branch. The normal download stays on 1.0.0 until
+this is finished.
+
+- **Weakly held frames.** For every frame the pose check now counts the 3D points that hold it and
+  measures how far they miss it. A frame held by fewer than 20 % of a normal frame's points, or
+  missed by more than 3 px, is placed again and removed if it stays that way. This works for every
+  video, also without orientation data: on a real Osmo 360 run it found the same wrongly turned
+  frame as the orientation check (held by 8 % of the usual points).
+- **Bent models.** The Osmo 360's orientation is levelled by gravity, which does not drift. Mapped
+  through every frame into COLMAP's model, "up" stays put unless the model bends over the walk. A
+  stretch leaning more than 2° away from the rest is removed (up to a third of the frames,
+  otherwise only a warning). Real Osmo 360 models lean less than 1°.
+- After frames are placed again, the points are added again before they are checked a second time.
+
 ## 1.1.0-beta.3 – pre-release
 
 Beta for testing, from the `beta/pose-check` branch. The normal download stays on 1.0.0 until

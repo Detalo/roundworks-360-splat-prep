@@ -33,6 +33,7 @@ class Attitude:
     source: str
     t: np.ndarray
     R: list
+    up: tuple | None = None   # "up" in the camera's world when it is levelled by gravity, else None
 
     def at(self, times):
         """- orientation at each of these times (nearest sample), None outside the recording"""
@@ -115,7 +116,8 @@ def _djmd(path, stream, fps):
                 if comp and abs(np.linalg.norm(q) - 1) < 0.02:   # only real unit quaternions
                     t.append(pt if pt == pt else i / fps)
                     R.append(quat_matrix(q))
-    return [Attitude("DJI camera attitude", np.array(t), R)] if len(t) > 1 else []
+    # the camera's world is levelled: gravity measured on the Osmo 360 points along -z within 1.5°
+    return [Attitude("DJI camera attitude", np.array(t), R, (0.0, 0.0, 1.0))] if len(t) > 1 else []
 
 
 def gpmf_items(buf: bytes):

@@ -86,10 +86,19 @@ turns = [_so3(np.eye(3) + 0.4 * rng.normal(size=(3, 3))) for _ in range(30)]   #
 W, X = _so3(rng.normal(size=(3, 3))), _rotmat([0.5, 0.5, -0.5, 0.5])
 colmap = [W @ q @ X for q in turns]
 colmap[12] = _rotmat([np.cos(0.04), 0, np.sin(0.04), 0]) @ colmap[12]           # 4.6° off
-res, fit = attitude_residuals(colmap, turns)
+res, fit, _ = attitude_residuals(colmap, turns)
 check("pose check: turned frame found", list(np.flatnonzero(res > 2.0)) == [12], str(np.round(res, 2)))
-_, fit = attitude_residuals(colmap, turns[::-1])
+_, fit, _ = attitude_residuals(colmap, turns[::-1])
 check("pose check: orientation data that does not match is refused", fit > 1.5, f"fit {fit:.2f}°")
+from osv2splat.posecheck import lean  # noqa: E402
+
+W0 = _so3(rng.normal(size=(3, 3)))
+level = [W0 @ q @ X for q in turns]
+tilt5 = _rotmat([np.cos(np.radians(2.5)), np.sin(np.radians(2.5)), 0, 0])        # 5° about x
+bent = level[:22] + [tilt5 @ r for r in level[22:]]
+leaning = lean(bent, turns, X, (0.0, 0.0, 1.0))
+check("pose check: bent model found", list(np.flatnonzero(leaning > 2.0)) == list(range(22, 30)),
+      str(np.round(leaning, 1)))
 
 # 5. motion data from other cameras, built from their published formats
 import struct  # noqa: E402
