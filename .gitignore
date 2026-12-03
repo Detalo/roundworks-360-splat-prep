@@ -16,3 +16,6 @@ target/
 # Python environment created by the start scripts
 .venv/
 
+# updates installed from the app: upload and backup of the previous version
+.update/
+

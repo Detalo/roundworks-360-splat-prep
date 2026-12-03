@@ -12,7 +12,7 @@ Background for anyone who wants to know exactly what Roundworks does. For gettin
 2. **Mask.** Paint over yourself (and anything else that moves with the camera) on the stitched 360° preview. One mask applies to every frame.
 3. **Frames.** Samples N frames per second and keeps the sharpest of every few candidates to reduce motion blur.
 4. **Views.** Reprojects each lens into several undistorted pinhole views (Light: 3, Standard: 5, Dense: 9 per lens). Views that are mostly masked are skipped.
-5. **COLMAP.** Extracts features (respecting the mask), registers all views of one frame as a rigid **camera rig**, matches only views that look in similar directions, and solves poses with the global (or incremental) mapper. The largest model is written to `sparse/0`.
+5. **COLMAP.** Extracts features (respecting the mask), registers all views of one frame as a rigid **camera rig**, matches only views that look in similar directions, and solves poses with the global (or incremental) mapper. The largest model is checked for frames off the camera path (see [Pose check](#pose-check)) and written to `sparse/0`.
 6. **Training.** Starts Brush or LichtFeld Studio on the project folder.
 
 ## Installed programs
@@ -45,7 +45,15 @@ Each hardware decoder is tested on the opened file. The first one that delivers 
 
 ## Updates
 
-**Updates:** download the newer release and unzip it over the old folder. The `.venv` in that folder, the settings (`~/.osv2splat`), the installed programs and your projects stay.
+**Updates from the app:** click the version number at the bottom right and choose a newer `roundworks-<version>.zip` from the releases page. The app checks the zip first (one folder `roundworks-<version>/` with `osv2splat/__init__.py`; paths that leave the folder, links and oversized files are refused) and says whether it is newer, the same or older. **Install and restart** then:
+
+1. copies every file the update touches, and the whole `osv2splat/` folder, to `.update/backup-<old version>/` (only the latest backup is kept),
+2. replaces the files one by one (written next to the target, then renamed over it), deletes code files the new version no longer has, and installs the Python packages again if `requirements.txt` changed,
+3. restarts: the launcher starts a small supervisor that runs the server as a child process; the server exits with code 3, the supervisor starts the new version, and the page reloads once it answers.
+
+If the new version exits with an error within 30 seconds, the supervisor puts the backup back and starts the old version again; the app says so. `.venv`, the settings (`~/.osv2splat`), the installed programs and your projects are never touched. An update is refused while a run is going. Tested on macOS (update, removed files, roll-back after a broken version); the Windows path is written the same way but not tested yet.
+
+**By hand:** download the newer release and unzip it over the old folder. The same things stay.
 
 **Making a release** (maintainers): set the version in `osv2splat/__init__.py`, add its section to `CHANGELOG.md`, commit to `main`, then `python scripts/make_release.py --publish`. It builds `dist/roundworks-<version>.zip` with `git archive`, tags `v<version>` and creates the GitHub release with that file and the changelog section as notes.
 
@@ -55,7 +63,7 @@ Each hardware decoder is tested on the opened file. The first one that delivers 
 
 ## Ordinary videos
 
-**Ordinary videos:** MP4/MOV files from a phone or action cam open too. The frame is shown with black bars in the preview, the mask works as usual, and each frame becomes one image (long side = the image size). Lens, layout, exposure and lens-matching settings are hidden. COLMAP then works without a rig and estimates the lens itself (`SIMPLE_RADIAL`, one camera, focal length and distortion refined), with its sequential matcher. The estimated focal length can be off by 10–20 % on footage with little texture, and portrait phone clips (rotation metadata) are not tested yet.
+**Ordinary videos:** MP4/MOV files from a phone or action cam open too. The frame is shown with black bars in the preview, the mask works as usual, and each frame becomes one image (long side = the image size). Lens, layout, exposure and lens-matching settings are hidden. COLMAP then works without a rig and estimates the lens itself (`SIMPLE_RADIAL`, one camera, focal length and distortion refined), with its sequential matcher. The estimated focal length can be off by 10–20 % on footage with little texture, and portrait phone clips (rotation metadata) are not tested yet. The [pose check](#pose-check) runs on them too: it checks the camera path, and the orientation as well when the video carries the camera's own orientation data.
 
 ## Recording details
 
@@ -79,6 +87,7 @@ Use a full path to a new folder, an empty one, or one this tool made before (it 
   images/masks/<view>_f00001.png    masks where Brush looks for them (black = ignore)
   masks/<view>/<view>_f00001.png    the same masks in the usual dataset place
   sparse/0/                         COLMAP model: cameras, images, points3D, rigs, frames (.bin)
+  images_removed/                   frames the pose check took out, with removed_frames.txt (only if any)
   points3D.ply                      sparse point cloud for a quick look
   colmap/                           database, rig.json, pairs.txt, image_list.txt, COLMAP masks, views.json
   splat/                            trainer output (Brush saves halfway and at the end)
@@ -104,6 +113,50 @@ COLMAP may *refine* the rig (mainly the few-centimetre gap between the lenses, w
 - With fewer than 15 frames the rig stays fixed.
 - After solving, the tool checks the refined rig. If the lenses drift more than half a frame step apart, or a view turns more than 1.5°, it solves again with the rig fixed.
 - If the camera moved less than 30 % of its distance to the surroundings, the result warns: depth and positions need movement, and a rig cannot replace that.
+
+## Pose check
+
+On by default; untick **COLMAP → Check camera poses and points** (command line: `--no-pose-check`) to keep the model exactly as COLMAP made it. Its aim: no frame with a wrong pose reaches the trainer, because a wrong pose shows up as an offset or a ghost in the splat. One pose per frame is checked, since the rig's views move together.
+
+**What counts as wrong:**
+
+- **Turned away from the camera's own orientation.** Many cameras record how they were turned, from their gyro and accelerometer. Every recording is searched for it, the first source with data is used:
+
+  | Track | Cameras | What is read | Tested |
+  |---|---|---|---|
+  | `djmd` | DJI Osmo 360, other DJI cameras that store it | attitude quaternion per frame (field 3.2.9) | Osmo 360: matches COLMAP to ~0.3–0.4°. DJI O4 Air Unit: has no orientation there |
+  | `gpmd` | GoPro HERO8 and later; older ones via the gyro | `CORI` orientation per frame, otherwise `GYRO` integrated | format only, no real file yet |
+  | `camm` | phones and 360 cameras that write Google's Camera Motion Metadata | orientation (type 0), otherwise gyro (type 2) integrated | format only, no real file yet |
+
+  The data is lined up with COLMAP first (one fixed turn between the camera body and the view, one between the two worlds, the latter per frame from its neighbours so slow gyro drift does not count). If it then matches worse than 1.5° on average, it is not used and the log says so: data read the wrong way can only switch this check off, never remove frames. Otherwise a frame more than **2°** away is wrong. The recording must still be where the project was made from.
+- **Out and back.** The camera path is followed in recording order, as speed per second of video, so uneven frame spacing does not count. A step at least 3× faster than the steps both before and after it is a **jump**; a frame with a jump in and a jump out is wrong. Standing still or speeding up does not count: a change of pace is matched on one side.
+- **Held by too few points.** COLMAP places a frame through the 3D points it sees. For every frame the check counts them and measures how far they miss it in the image. Fewer than **20 %** of a normal frame's points, or a median miss above **3 px** (normal: under 1 px), is wrong. This needs no orientation data, so it works for every video. On a real Osmo 360 run the one frame COLMAP had turned 2.5° wrong was held by 8 % of the usual points; frames turned or moved on purpose missed their points by 144 and 655 px.
+- **Far from the expected position.** A curve through the two frames on either side, in time, says where a frame should be. That estimate is rough (median 13 % of a step, up to 150 % where the walk changes), so a frame more than 0.75 of a step off is only placed again, never removed for that alone. Orientation can't be estimated this way at all (5° median error while turning), which is why the camera's attitude is used for it.
+
+The camera's position cannot be taken from the recording: there is no GPS, and position from the accelerometer drifts within seconds.
+
+**What happens:**
+
+- **Wrong or doubtful frames** are taken out of the model (`colmap image_deleter`) and placed again on their own against the fixed rest of the model (`colmap image_registrator`, about a second). In tests, a frame turned by 8° and one moved off the path both came back to within 0.02° of their original pose. Frames that are still wrong, or cannot be placed, are removed.
+- **A break**, after which the path goes on normally: the model consists of two parts that do not fit together. Placing one frame again does not help there, so the smaller part is removed, as long as it is at most a third of the frames. Beyond that the result only warns.
+- **Points again.** When frames were placed again or removed, `colmap point_triangulator` adds the 3D points for the final poses. The poses stay exactly as they are; removing a frame no longer thins out the point cloud.
+- **A bent model.** Over a long walk, small errors can add up so that the model slowly bends: a floor that tilts, the same wall twice. The check above lines each frame up only with its neighbours and does not see that. But the Osmo 360's orientation is levelled by gravity, which does not drift: mapped through every frame into COLMAP's model, "up" stays put unless the model bends. Real Osmo 360 models lean less than 1° over the whole walk. Frames in a stretch that leans more than **2°** away from the rest are removed, up to a third of the frames; beyond that the result warns and suggests the Incremental mapper. In a test, a model bent step by step up to 6° lost exactly the frames past 2°. GoPro and phone data are not levelled the same way, so this needs an Osmo 360 recording.
+- **Blurred frames.** Every frame's sharpness is measured inside the mask (variance of the Laplacian, median over its views) and compared with the five frames on either side, since speed and light change slowly. A frame less than **half** as sharp is removed: placing it again would not make it sharp, and it would soften the splat.
+- **Points before training.** The trainers start from COLMAP's points. COLMAP drops the worst itself (over 4 px, under 1.5°); the check also removes points that miss their images by more than **2 px** on average, whose rays meet at under **2°** (unsure depth), that are more than 5× the usual gap for their distance from any other point, or that lie within a quarter step of a camera (the person filming, a pole). The model is written out as text, loses those points and comes back, so the poses do not change. On an Osmo 360 walk this removed about 16 % of the points, on a drone video about 7 %.
+- Limits: the check needs at least 8 frames. It never removes two neighbouring frames as single outliers and at most 10 % of the frames that way; more than that means the whole model is unreliable, and it only warns.
+
+**Levelling.** COLMAP chooses its own world: the model can come out tilted or upside down. When the recording holds the camera's orientation levelled by gravity (Osmo 360: the camera's world has z pointing down; its accelerometer at rest reads along -z, against gravity), the model is turned at the end so that gravity points along **+y** (COLMAP's convention: an upright camera's y axis points down) and the first frame looks along **+z**, level. `colmap model_transformer` turns points and cameras together; distances and the fit between them do not change. On a 30-frame walk the model had been tilted by 11.6°; afterwards the front view's image "down" pointed along +y within 3° and 96 % of the points around the walk lay below the cameras. Without such data (ordinary videos so far) the model keeps COLMAP's orientation. Levelling also runs when the pose check is switched off.
+
+**Report.** The **Pose check** button next to *Run log* opens a top view of the walk: COLMAP's points in grey, the camera path in black, and red marks where the check intervened: a dot with a dashed line from the old position for a frame placed again, a cross for a removed one, green for a frame checked again that fits, an ochre ring for one that does not fit but was kept because removing it would take too many. The list beside it names each frame and why. "Up" comes from gravity when the camera recorded its orientation, otherwise from the flattest direction of the path. The data is in `colmap/posecheck.json`; the button also appears when an existing project folder is picked.
+
+Removed frames are left out of `sparse/0`, their images and masks move to `images_removed/`, and `images_removed/removed_frames.txt` lists each frame with its time and the reason. The log and the result line say how many were placed again or removed. Running COLMAP again puts everything back first. Running the Frames stage again deletes `images_removed/`.
+
+For projects made before the check existed:
+
+```bash
+.venv/bin/python -m osv2splat.posecheck <project>            # check, rewrite sparse/0
+.venv/bin/python -m osv2splat.posecheck <project> --dry-run  # only report
+```
 
 
 ## Performance notes

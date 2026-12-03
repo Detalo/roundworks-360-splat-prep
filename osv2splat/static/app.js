@@ -125,6 +125,7 @@ function readOptions() {
     max_res: Number($("max-res").value) || 0,
     match_exposure: $("match-exposure").checked,
     match_lenses: $("match-lenses").checked,
+    pose_check: $("pose-check").checked,
     stages,
   };
 }
@@ -151,6 +152,7 @@ function applyOptions(o) {
   if (o.colmap_device) $("colmap-device").value = o.colmap_device;
   if (o.max_res != null) $("max-res").value = String(o.max_res);
   if (o.match_lenses != null) $("match-lenses").checked = o.match_lenses;
+  if (o.pose_check != null) $("pose-check").checked = o.pose_check;
   if (o.stages) document.querySelectorAll("input[name=stage]").forEach((c) => { c.checked = o.stages.includes(c.value); });
 }
 
@@ -755,10 +757,11 @@ async function refreshProject() {
   const p = $("project").value.trim();
   const out = $("project-state");
   state.project = null;
-  if (!p) { out.textContent = ""; updateNotes(); return; }
+  if (!p) { out.textContent = ""; setReport(null); updateNotes(); return; }
   try {
     const s = await api("/api/project", { project: p });
     state.project = s;
+    setReport(s.report);
     if (!s.exists) out.textContent = "New folder, created on Run.";
     else if (!s.frames) out.textContent = "Folder exists, no frames yet.";
     else {
@@ -849,23 +852,39 @@ function renderJob(s) {
   }
   updateRunButton();
 }
-function appendLog(lines) {
+function appendLog(lines, unread = true) {
   const pre = $("log");
   const verbose = $("log-verbose").checked;
   const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
   for (const l of lines) {
+    const error = !l.v && /error|failed|fehl/i.test(l.msg);
+    // messages that arrive while the log is closed are counted on its button
+    if (unread && !l.v && $("log-drawer").hidden) markUnread(error);
     if (l.v && !verbose) continue;
     const span = document.createElement("span");
     if (l.v) span.className = "v";
-    if (/error|failed|fehl/i.test(l.msg) && !l.v) span.className = "e";
+    if (error) span.className = "e";
     span.textContent = `${fmtTime(l.t, 0).padStart(5)}  ${l.msg}\n`;
     pre.append(span);
   }
   if (atBottom) pre.scrollTop = pre.scrollHeight;
 }
+let unreadLog = 0;
+function markUnread(error) {
+  unreadLog += 1;
+  const c = $("log-count");
+  c.hidden = false;
+  c.textContent = unreadLog > 99 ? "99+" : String(unreadLog);
+  if (error) $("btn-log").dataset.alert = "error";
+}
+function clearUnread() {
+  unreadLog = 0;
+  $("log-count").hidden = true;
+  delete $("btn-log").dataset.alert;
+}
 function rebuildLog() {
   $("log").replaceChildren();
-  appendLog(state.log);
+  appendLog(state.log, false);
 }
 function finishJob(s) {
   const res = $("result");
@@ -873,11 +892,14 @@ function finishJob(s) {
   res.hidden = false;
   res.dataset.kind = s.status === "done" ? "ok" : "error";
   $("btn-train").hidden = true;
+  if (s.status === "done" && s.result.colmap) setReport(s.result.colmap.report);
   if (s.status === "done") {
     const parts = [];
     const r = s.result;
     if (r.extract) parts.push(`${nf.format(r.extract.images)} images from ${nf.format(r.extract.frames)} frames`);
-    if (r.colmap) parts.push(`COLMAP placed ${nf.format(r.colmap.registered)} of ${nf.format(r.colmap.total)} images (${Math.round((r.colmap.registered / Math.max(1, r.colmap.total)) * 100)} %), ${nf.format(r.colmap.points)} points` + (r.colmap.models > 1 ? `, largest of ${r.colmap.models} partial models` : ""));
+    if (r.colmap) parts.push(`COLMAP placed ${nf.format(r.colmap.registered)} of ${nf.format(r.colmap.total)} images (${Math.round((r.colmap.registered / Math.max(1, r.colmap.total)) * 100)} %), ${nf.format(r.colmap.points)} points` + (r.colmap.models > 1 ? `, largest of ${r.colmap.models} partial models` : "")
+      + (r.colmap.replaced ? `, ${nf.format(r.colmap.replaced)} frame(s) placed again` : "")
+      + (r.colmap.removed ? `, ${nf.format(r.colmap.removed)} frame(s) off the camera path removed` : ""));
     if (r.train) parts.push(`${r.train.trainer === "lichtfeld" ? "LichtFeld Studio" : "Brush"} is training in its own window`);
     txt.textContent = parts.join(" · ") + ".";
     if (r.colmap && !r.train) $("btn-train").hidden = false;
@@ -1046,15 +1068,156 @@ $("btn-cancel").addEventListener("click", async () => {
   $("btn-cancel").textContent = "Stopping…";
   await api("/api/cancel", { id: state.job.id }).catch(() => {});
 });
+/* ---------------------------------------------------------------- pose check report */
+// - top view of the camera path and the points, as colmap/posecheck.json describes it
+// - frames the check changed are marked; the list beside it names each one and why
+const STATUS_WORD = { confirmed: "checked again", placed: "placed again", removed: "removed", doubtful: "kept, does not fit" };
+const SVGNS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  return e;
+}
+function setReport(rep) {
+  state.report = rep || null;
+  const btn = $("btn-report");
+  btn.hidden = !rep;
+  if (!rep) { setReportOpen(false); return; }
+  const changed = rep.frames.filter((f) => f.status === "placed" || f.status === "removed" || f.status === "doubtful").length;
+  $("report-count").hidden = !changed;
+  $("report-count").textContent = String(changed);
+  if (rep.frames.some((f) => f.status === "removed" || f.status === "doubtful")) btn.dataset.alert = "warn";
+  else delete btn.dataset.alert;
+  if (!$("report-drawer").hidden) drawReport();
+}
+function drawReport() {
+  const rep = state.report;
+  if (!rep) return;
+  const svg = $("report-map");
+  svg.replaceChildren();
+  const frames = rep.frames.filter((f) => f.x != null);
+  // extent: every frame, and the points without the farthest few (they would squash the path)
+  const xs = frames.map((f) => f.x).concat(frames.filter((f) => f.from).map((f) => f.from[0]));
+  const ys = frames.map((f) => f.y).concat(frames.filter((f) => f.from).map((f) => f.from[1]));
+  const px = rep.points.map((p) => p[0]).sort((a, b) => a - b);
+  const py = rep.points.map((p) => p[1]).sort((a, b) => a - b);
+  const q = (arr, t) => arr.length ? arr[Math.floor((arr.length - 1) * t)] : undefined;
+  // the walk is what matters: the points add context around it, at most 1.5x its size on each side
+  const pathLo = [Math.min(...xs), Math.min(...ys)], pathHi = [Math.max(...xs), Math.max(...ys)];
+  const room = 1.5 * Math.max(pathHi[0] - pathLo[0], pathHi[1] - pathLo[1], 1e-6);
+  const lo = [Math.max(Math.min(pathLo[0], q(px, 0.1) ?? Infinity), pathLo[0] - room),
+              Math.max(Math.min(pathLo[1], q(py, 0.1) ?? Infinity), pathLo[1] - room)];
+  const hi = [Math.min(Math.max(pathHi[0], q(px, 0.9) ?? -Infinity), pathHi[0] + room),
+              Math.min(Math.max(pathHi[1], q(py, 0.9) ?? -Infinity), pathHi[1] + room)];
+  const span = Math.max(hi[0] - lo[0], hi[1] - lo[1], 1e-6);
+  const W = 1000, pad = 40;
+  const s = (W - 2 * pad) / span;
+  const H = Math.max(240, (hi[1] - lo[1]) * s + 2 * pad);
+  const X = (x) => pad + (x - lo[0]) * s;
+  const Y = (y) => H - pad - (y - lo[1]) * s;   // north up
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const dots = (pts, cls) => {
+    const d = pts.filter((p) => X(p[0]) > -50 && X(p[0]) < W + 50 && Y(p[1]) > -50 && Y(p[1]) < H + 50)
+      .map((p) => `M${X(p[0]).toFixed(1)} ${Y(p[1]).toFixed(1)}h0`).join("");
+    if (d) svg.append(svgEl("path", { d, class: cls }));
+  };
+  dots(rep.points, "r-points");
+  if ($("report-dropped").checked) dots(rep.dropped || [], "r-dropped");
+  const kept = frames.filter((f) => f.status !== "removed");
+  if (kept.length > 1) {
+    svg.append(svgEl("polyline", { class: "r-path", points: kept.map((f) => `${X(f.x).toFixed(1)},${Y(f.y).toFixed(1)}`).join(" ") }));
+  }
+  for (const f of frames) {
+    const g = svgEl("g", { class: `r-frame r-${f.status}`, "data-key": f.key });
+    const cx = X(f.x), cy = Y(f.y);
+    if (f.from) {
+      g.append(svgEl("line", { x1: X(f.from[0]), y1: Y(f.from[1]), x2: cx, y2: cy, class: "r-move" }));
+      g.append(svgEl("circle", { cx: X(f.from[0]), cy: Y(f.from[1]), r: 5, class: "r-was" }));
+    }
+    if (f.status === "removed") {
+      g.append(svgEl("path", { d: `M${cx - 6} ${cy - 6}l12 12M${cx + 6} ${cy - 6}l-12 12`, class: "r-cross" }));
+    } else {
+      g.append(svgEl("circle", { cx, cy, r: f.status === "ok" ? 4 : 6, class: "r-dot" }));
+    }
+    const title = svgEl("title", {});
+    title.textContent = `${f.key} · ${fmtTime(f.time, 1)}${f.reason ? " · " + f.reason : ""}`;
+    g.append(title);
+    svg.append(g);
+  }
+  if (kept.length) {
+    const t = svgEl("text", { x: X(kept[0].x) + 9, y: Y(kept[0].y) - 9, class: "r-label" });
+    t.textContent = "start";
+    svg.append(t);
+  }
+  // list and facts
+  const list = $("report-list");
+  list.replaceChildren();
+  const notable = rep.frames.filter((f) => f.status !== "ok");
+  if (!notable.length) {
+    const li = document.createElement("li");
+    li.className = "r-none";
+    li.textContent = `All ${rep.frames.length} frames fit. Nothing was changed.`;
+    list.append(li);
+  }
+  for (const f of notable) {
+    const li = document.createElement("li");
+    li.dataset.key = f.key;
+    li.dataset.status = f.status;
+    li.tabIndex = 0;
+    const head = document.createElement("b");
+    head.textContent = `${f.key} · ${fmtTime(f.time, 1)} · ${STATUS_WORD[f.status] || f.status}`;
+    const why = document.createElement("span");
+    why.textContent = f.reason;
+    li.append(head, why);
+    const hot = (on) => svg.querySelector(`[data-key="${f.key}"]`)?.classList.toggle("hot", on);
+    li.addEventListener("mouseenter", () => hot(true));
+    li.addEventListener("mouseleave", () => hot(false));
+    li.addEventListener("focus", () => hot(true));
+    li.addEventListener("blur", () => hot(false));
+    list.append(li);
+  }
+  const facts = [];
+  facts.push(["Orientation", rep.orientation || "no orientation data in the recording; path and points only"]);
+  if (rep.lean_max != null) facts.push(["Bending", `leans at most ${rep.lean_max.toFixed(1)}° over the walk`]);
+  if (rep.cloud) {
+    const n = Object.values(rep.cloud.removed || {}).reduce((a, b) => a + b, 0);
+    facts.push(["Points", n ? `${nf.format(n)} of ${nf.format(rep.cloud.total)} removed: ` +
+      Object.entries(rep.cloud.removed).map(([k, v]) => `${nf.format(v)} ${k}`).join(", ") : `all ${nf.format(rep.cloud.total)} kept`]);
+  }
+  facts.push(["Top view", `“up” ${rep.up}`]);
+  const dl = $("report-facts");
+  dl.replaceChildren();
+  for (const [k, v] of facts) {
+    const dt = document.createElement("dt"); dt.textContent = k;
+    const dd = document.createElement("dd"); dd.textContent = v;
+    dl.append(dt, dd);
+  }
+  const placed = rep.frames.filter((f) => f.status === "placed").length;
+  const removed = rep.frames.filter((f) => f.status === "removed").length;
+  $("report-sum").textContent = `${rep.frames.length} frames · ${placed} placed again · ${removed} removed`;
+}
+function setReportOpen(open) {
+  if (open) setLog(false);
+  $("report-drawer").hidden = !open;
+  $("btn-report").setAttribute("aria-expanded", String(open));
+  if (open) drawReport();
+}
+$("btn-report").addEventListener("click", () => setReportOpen($("report-drawer").hidden));
+$("btn-close-report").addEventListener("click", () => { setReportOpen(false); $("btn-report").focus(); });
+$("report-dropped").addEventListener("change", drawReport);
+
 function setLog(open) {
+  if (open && !$("report-drawer").hidden) setReportOpen(false);
   $("log-drawer").hidden = !open;
   $("btn-log").setAttribute("aria-expanded", String(open));
-  if (open) $("log").scrollTop = $("log").scrollHeight;
+  if (open) { $("log").scrollTop = $("log").scrollHeight; clearUnread(); }
 }
 $("btn-log").addEventListener("click", () => setLog($("log-drawer").hidden));
 $("btn-close-log").addEventListener("click", () => { setLog(false); $("btn-log").focus(); });
 addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("log-drawer").hidden && !document.querySelector(":popover-open")) setLog(false);
+  if (e.key !== "Escape" || document.querySelector(":popover-open")) return;
+  if (!$("log-drawer").hidden) setLog(false);
+  if (!$("report-drawer").hidden) setReportOpen(false);
 });
 $("log-verbose").addEventListener("change", rebuildLog);
 $("btn-copy-log").addEventListener("click", () => {
@@ -1238,6 +1401,10 @@ const HELP = [
   ["#colmap-device", "Compute on", [
     "<b>GPU if usable</b> uses an NVIDIA card with the COLMAP CUDA build when the build supports the card, and falls back to the CPU automatically otherwise.",
     "<b>CPU only</b> skips the GPU from the start. On the CPU, COLMAP uses at most 4096 features per image, about 5x faster for the same result."]],
+  ["#pose-check", "Check camera poses and points", [
+    "After COLMAP, checks every frame's pose, so no frame with a wrong pose ends up as an offset in the splat: its orientation against the one the camera recorded itself (Osmo 360, other DJI cameras, GoPro, phones that store it), its position against the camera path, and how many of COLMAP's points hold it, and how sharp it is. With an Osmo 360 recording it also finds a model that bends over the walk. Afterwards it removes doubtful points, so training does not start from them. The <b>Pose check</b> button below shows what it did.",
+    "A wrong frame is placed again on its own; if it is still wrong, it is removed. When the path breaks into two parts, the smaller part is removed. Removed frames move to <b>images_removed</b>, with the reason in <b>removed_frames.txt</b>, and come back on the next COLMAP run.",
+    "Untick it to keep the model exactly as COLMAP made it."]],
   ["#trainer", "Trainer", [
     "The program that trains the Gaussian splat from the COLMAP project.",
     "<b>Brush</b> runs on any GPU (Metal on macOS) and shows the splat while it trains. <b>LichtFeld Studio</b> needs an NVIDIA GPU."]],
@@ -1314,6 +1481,88 @@ for (const [anchor, title, paras] of HELP) {
   } else host.append(i);
 }
 
+/* ---------------------------------------------------------------- update from a release zip */
+// - the zip goes to the server, which says what it holds; installing restarts the server,
+//   and the page reloads once the new version answers
+function updateMsg(text, kind) {
+  $("update-msg").textContent = text;
+  if (kind) $("update-msg").dataset.kind = kind; else delete $("update-msg").dataset.kind;
+}
+$("version").addEventListener("click", () => {
+  $("update-current").textContent = state.status ? state.status.version : "";
+  $("update").togglePopover();
+});
+$("update-file").addEventListener("change", async () => {
+  const f = $("update-file").files[0];
+  $("btn-update").hidden = true;
+  if (!f) return;
+  $("update-file-name").textContent = f.name;
+  updateMsg("Checking the zip…");
+  try {
+    const r = await fetch("/api/update/upload", { method: "POST", headers: { "Content-Type": "application/zip" }, body: f });
+    const info = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(info.error || `${r.status} ${r.statusText}`);
+    if (info.newer) {
+      updateMsg(`Version ${info.version}, newer than ${info.current}.`, "ok");
+      $("btn-update").textContent = "Install and restart";
+    } else {
+      updateMsg(info.same ? `This is version ${info.version}, the one already installed.`
+                          : `Version ${info.version} is older than ${info.current}. Installing it goes back.`, "warn");
+      $("btn-update").textContent = info.same ? "Install again" : "Go back to this version";
+    }
+    $("btn-update").hidden = false;
+  } catch (e) {
+    updateMsg(e.message, "error");
+  }
+  $("update-file").value = "";
+});
+$("btn-update").addEventListener("click", async () => {
+  const running = state.jobState && state.jobState.status === "running";
+  if (running) { updateMsg("A run is still going. Let it finish or cancel it, then update.", "error"); return; }
+  $("btn-update").disabled = true;
+  updateMsg("Installing…");
+  try {
+    const res = await api("/api/update/apply", {});
+    if (!res.restart) {
+      updateMsg(`Installed ${res.to}. Close Roundworks and start it again to use it.`, "ok");
+      return;
+    }
+    updateMsg(`Installed ${res.to}. Restarting…`);
+    const deadline = Date.now() + 90000;
+    const wait = async () => {
+      try {
+        const st = await api("/api/status");
+        if (st.version !== res.from) { sessionStorage.setItem("roundworks-updated", st.version); location.reload(); return; }
+        if (st.update && st.update.last && st.update.last.result === "rolled back") {
+          updateMsg(`${res.to} did not start, so ${res.from} was put back.`, "error");
+          $("btn-update").disabled = false;
+          return;
+        }
+      } catch (e) { /* restarting */ }
+      if (Date.now() < deadline) setTimeout(wait, 1000);
+      else updateMsg("Roundworks did not come back. Start it again with the launcher.", "error");
+    };
+    setTimeout(wait, 1500);
+  } catch (e) {
+    updateMsg(e.message, "error");
+    $("btn-update").disabled = false;
+  }
+});
+function announceUpdate(st) {
+  // say once what the last update did
+  if (sessionStorage.getItem("roundworks-updated") === st.version) {
+    sessionStorage.removeItem("roundworks-updated");
+    toast(`Updated to ${st.version}.`);
+    return;
+  }
+  const last = st.update && st.update.last;
+  if (!last || last.result !== "rolled back") return;
+  const key = `${last.result}:${last.from}:${last.to}`;
+  if (localStorage.getItem("roundworks-update-seen") === key) return;
+  localStorage.setItem("roundworks-update-seen", key);
+  toast(`${last.to} did not start, so ${last.from} was put back.`);
+}
+
 /* ---------------------------------------------------------------- boot */
 // - load status, restore last session
 (async function boot() {
@@ -1331,6 +1580,7 @@ for (const [anchor, title, paras] of HELP) {
     return;
   }
   $("version").textContent = `v${state.status.version}`;
+  announceUpdate(state.status);
   renderTools();
   const saved = loadLocal();
   applyOptions(saved.options);

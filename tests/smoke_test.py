@@ -39,7 +39,7 @@ for m in pkgutil.iter_modules(osv2splat.__path__):
         check(f"import osv2splat.{m.name}", False, repr(e))
 
 # 2. version number format
-check("version format", re.fullmatch(r"\d+\.\d+\.\d+", osv2splat.__version__) is not None, osv2splat.__version__)
+check("version format", re.fullmatch(r"\d+\.\d+\.\d+(-beta\.\d+)?", osv2splat.__version__) is not None, osv2splat.__version__)
 
 # 3. downloads are checked against their SHA-256 (offline, via a file:// URL)
 import hashlib  # noqa: E402
@@ -62,7 +62,116 @@ with tempfile.TemporaryDirectory() as tmp:
         left = [p.name for p in Path(tmp).iterdir() if p.name.startswith("bad")]
         check("download with wrong checksum refused", not left, f"left behind: {left}")
 
-# 4. the server starts and answers
+# 4. the pose check tells single outliers from breaks, and ignores standing still
+import numpy as np  # noqa: E402
+
+from osv2splat.posecheck import find_problems  # noqa: E402
+
+rng = np.random.default_rng(0)
+speed = rng.uniform(0.3, 1.5, 30)
+speed[10:16] = 0.01  # stands still for a while
+t = np.arange(30.0)
+path = np.c_[np.cumsum(speed), rng.normal(0, 0.05, 30), np.zeros(30)]
+check("pose check: clean path passes", find_problems(t, path) == ([], []), find_problems(t, path))
+off = path.copy()
+off[20] += [0, 5, 0]
+check("pose check: single outlier found", find_problems(t, off) == ([20], []), find_problems(t, off))
+cut = path.copy()
+cut[22:] += [6, 0, 0]
+check("pose check: break found", find_problems(t, cut) == ([], [21]), find_problems(t, cut))
+
+from osv2splat.posecheck import _rotmat, _so3, attitude_residuals  # noqa: E402
+
+turns = [_so3(np.eye(3) + 0.4 * rng.normal(size=(3, 3))) for _ in range(30)]   # camera attitude per frame
+W, X = _so3(rng.normal(size=(3, 3))), _rotmat([0.5, 0.5, -0.5, 0.5])
+colmap = [W @ q @ X for q in turns]
+colmap[12] = _rotmat([np.cos(0.04), 0, np.sin(0.04), 0]) @ colmap[12]           # 4.6° off
+res, fit, _ = attitude_residuals(colmap, turns)
+check("pose check: turned frame found", list(np.flatnonzero(res > 2.0)) == [12], str(np.round(res, 2)))
+_, fit, _ = attitude_residuals(colmap, turns[::-1])
+check("pose check: orientation data that does not match is refused", fit > 1.5, f"fit {fit:.2f}°")
+from osv2splat.posecheck import lean  # noqa: E402
+
+W0 = _so3(rng.normal(size=(3, 3)))
+level = [W0 @ q @ X for q in turns]
+tilt5 = _rotmat([np.cos(np.radians(2.5)), np.sin(np.radians(2.5)), 0, 0])        # 5° about x
+bent = level[:22] + [tilt5 @ r for r in level[22:]]
+leaning = lean(bent, turns, X, (0.0, 0.0, 1.0))
+from osv2splat.posecheck import levelling  # noqa: E402
+
+T, _, _ = levelling(level, turns, X, (0.0, 0.0, -1.0))
+up_now = np.mean([T @ r @ X.T @ q.T @ np.array([0.0, 0.0, -1.0]) for r, q in zip(level, turns)], axis=0)
+look = T @ level[0] @ np.array([0.0, 0.0, 1.0])
+check("levelling: up becomes -y, first frame looks along +z",
+      np.allclose(up_now / np.linalg.norm(up_now), [0, -1, 0], atol=1e-6) and abs(look[0]) < 1e-6 and look[2] > 0,
+      f"up {np.round(up_now, 4)}, look {np.round(look, 4)}")
+
+from osv2splat.posecheck import blurred  # noqa: E402
+
+sharp = {f"f{i:05d}": 100.0 + 10 * np.sin(i) for i in range(1, 31)}
+sharp["f00012"] = 35.0
+check("pose check: blurred frame found", list(blurred(sorted(sharp), sharp)) == ["f00012"])
+check("pose check: bent model found", list(np.flatnonzero(leaning > 2.0)) == list(range(22, 30)),
+      str(np.round(leaning, 1)))
+
+# 5. motion data from other cameras, built from their published formats
+import struct  # noqa: E402
+
+from osv2splat import motion  # noqa: E402
+
+
+def klv(key, typ, size, values, fmt):
+    data = struct.pack(">" + fmt * len(values), *values)
+    return key.encode() + bytes([ord(typ), size]) + struct.pack(">H", len(data) // size) + data + b"\0" * (-len(data) % 4)
+
+
+def nest(key, body):
+    return key.encode() + b"\0\4" + struct.pack(">H", len(body) // 4) + body
+
+
+q = np.array([0.9, 0.1, -0.3, 0.3])
+q = q / np.linalg.norm(q)
+cori = klv("SCAL", "s", 2, [32767], "h") + klv("CORI", "s", 8, list(np.round(np.r_[q, q] * 32767).astype(int)), "h")
+found = motion.gpmf_streams(nest("DEVC", nest("STRM", cori)))
+vals, scal = found.get("CORI", (np.zeros((1, 4)), np.ones(1)))
+check("GoPro orientation (CORI) read", vals.shape == (2, 4) and np.allclose(vals[0] / scal[0], q, atol=1e-4),
+      str(vals))
+spin = motion.integrate_gyro(np.linspace(0, 1, 101), [[0, 0, np.pi / 2]] * 101)[-1]
+check("gyro integrated", np.allclose(spin, motion.axis_angle_matrix([0, 0, np.pi / 2]), atol=1e-6))
+
+# 6. update zips: a release is read, anything else is refused
+import zipfile  # noqa: E402
+
+from osv2splat import update  # noqa: E402
+
+check("update: versions in order", update.version_key("1.1.0-beta.5") < update.version_key("1.1.0")
+      < update.version_key("1.1.1") and update.version_key("1.1.0-beta.2") < update.version_key("1.1.0-beta.10"))
+with tempfile.TemporaryDirectory() as tmp:
+    good = Path(tmp, "good.zip")
+    with zipfile.ZipFile(good, "w") as z:
+        z.writestr("roundworks-9.9.9/osv2splat/__init__.py", '__version__ = "9.9.9"\n')
+        z.writestr("roundworks-9.9.9/README.md", "x")
+    info = update.inspect(good)
+    check("update: release zip read", info["version"] == "9.9.9" and info["newer"] and info["files"] == 2, info)
+    bad = Path(tmp, "bad.zip")
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("roundworks-9.9.9/osv2splat/__init__.py", '__version__ = "9.9.9"\n')
+        z.writestr("roundworks-9.9.9/../../evil.py", "x")
+    try:
+        update.inspect(bad)
+        check("update: path leaving the folder refused", False, "was accepted")
+    except ValueError:
+        check("update: path leaving the folder refused", True)
+    other = Path(tmp, "other.zip")
+    with zipfile.ZipFile(other, "w") as z:
+        z.writestr("something/else.txt", "x")
+    try:
+        update.inspect(other)
+        check("update: other zip refused", False, "was accepted")
+    except ValueError:
+        check("update: other zip refused", True)
+
+# 7. the server starts and answers
 env = dict(os.environ, OSV2SPLAT_NO_BROWSER="1", OSV2SPLAT_PORT="8890", PYTHONUNBUFFERED="1")
 srv = subprocess.Popen([sys.executable, "-m", "osv2splat.server"], cwd=str(ROOT), env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

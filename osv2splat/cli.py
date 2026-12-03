@@ -50,6 +50,8 @@ def main(argv=None):
     ap.add_argument("--steps", type=int, default=30000)
     ap.add_argument("--no-exposure", action="store_true", help="Do not even out exposure over time")
     ap.add_argument("--no-lens-match", action="store_true", help="Do not match the back lens to the front lens")
+    ap.add_argument("--no-pose-check", action="store_true",
+                    help="Keep the COLMAP model as it is; do not place again or remove frames off the camera path")
     a = ap.parse_args(argv)
 
     mask = None
@@ -60,7 +62,8 @@ def main(argv=None):
     opts = {"fps": a.fps, "start": a.start, "end": a.end or None, "preset": a.preset, "size": a.size, "lenses": a.lenses, "frame_source": a.frame_source,
             "lut": a.lut, "colour": "custom" if a.lut else a.colour, "mapper": a.mapper, "matcher": a.matcher, "stages": a.stages.split(","),
             "trainer": a.trainer, "steps": a.steps,
-            "match_exposure": not a.no_exposure, "match_lenses": not a.no_lens_match}
+            "match_exposure": not a.no_exposure, "match_lenses": not a.no_lens_match,
+            "pose_check": not a.no_pose_check}
     job = start_job(a.osv, a.project, opts, mask)
     last = ""
     while job.thread.is_alive():
@@ -75,7 +78,10 @@ def main(argv=None):
     if st["status"] != "done":
         print("ERROR:", st["error"], file=sys.stderr)
         return 1
-    print("Done:", st["result"])
+    # the pose check report is for the app to draw; colmap/posecheck.json has it
+    result = {k: ({kk: vv for kk, vv in v.items() if kk != "report"} if isinstance(v, dict) else v)
+              for k, v in st["result"].items()}
+    print("Done:", result)
     return 0
 
 
