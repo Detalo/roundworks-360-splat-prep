@@ -130,7 +130,39 @@ check("GoPro orientation (CORI) read", vals.shape == (2, 4) and np.allclose(vals
 spin = motion.integrate_gyro(np.linspace(0, 1, 101), [[0, 0, np.pi / 2]] * 101)[-1]
 check("gyro integrated", np.allclose(spin, motion.axis_angle_matrix([0, 0, np.pi / 2]), atol=1e-6))
 
-# 6. the server starts and answers
+# 6. update zips: a release is read, anything else is refused
+import zipfile  # noqa: E402
+
+from osv2splat import update  # noqa: E402
+
+check("update: versions in order", update.version_key("1.1.0-beta.5") < update.version_key("1.1.0")
+      < update.version_key("1.1.1") and update.version_key("1.1.0-beta.2") < update.version_key("1.1.0-beta.10"))
+with tempfile.TemporaryDirectory() as tmp:
+    good = Path(tmp, "good.zip")
+    with zipfile.ZipFile(good, "w") as z:
+        z.writestr("roundworks-9.9.9/osv2splat/__init__.py", '__version__ = "9.9.9"\n')
+        z.writestr("roundworks-9.9.9/README.md", "x")
+    info = update.inspect(good)
+    check("update: release zip read", info["version"] == "9.9.9" and info["newer"] and info["files"] == 2, info)
+    bad = Path(tmp, "bad.zip")
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("roundworks-9.9.9/osv2splat/__init__.py", '__version__ = "9.9.9"\n')
+        z.writestr("roundworks-9.9.9/../../evil.py", "x")
+    try:
+        update.inspect(bad)
+        check("update: path leaving the folder refused", False, "was accepted")
+    except ValueError:
+        check("update: path leaving the folder refused", True)
+    other = Path(tmp, "other.zip")
+    with zipfile.ZipFile(other, "w") as z:
+        z.writestr("something/else.txt", "x")
+    try:
+        update.inspect(other)
+        check("update: other zip refused", False, "was accepted")
+    except ValueError:
+        check("update: other zip refused", True)
+
+# 7. the server starts and answers
 env = dict(os.environ, OSV2SPLAT_NO_BROWSER="1", OSV2SPLAT_PORT="8890", PYTHONUNBUFFERED="1")
 srv = subprocess.Popen([sys.executable, "-m", "osv2splat.server"], cwd=str(ROOT), env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

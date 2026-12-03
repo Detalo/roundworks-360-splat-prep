@@ -495,7 +495,24 @@ input[aria-invalid=true] { border-color: var(--red); background: #f7ebe8; }
 .info[aria-expanded=true] { color: #fff; background: var(--red); border-color: var(--red); }
 
 .version-bar { position: fixed; right: 8px; bottom: 2px; z-index: 20; display: flex; align-items: center; gap: 8px; font-size: 10px; line-height: 1; }
-.version { color: var(--ink-3); }
+.version { color: var(--ink-3); font: inherit; background: none; border: 0; padding: 2px 4px; border-radius: var(--radius); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) { .version:hover { color: var(--ink); background: var(--paper-sunk); } }
+.version:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+.update-pop { width: min(380px, calc(100vw - 24px)); right: 12px; bottom: 24px; }
+.update-pop p { margin: 0 0 10px; font-size: 13px; line-height: 1.5; color: var(--ink-2); }
+.update-pop a { color: var(--ink); text-underline-offset: 2px; }
+.update-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.file-btn { position: relative; overflow: hidden; flex-shrink: 0; }
+.file-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 0; }
+.file-btn:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
+.update-file-name { font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.update-msg { margin: 10px 0 0 !important; min-height: 1.5em; }
+.update-msg:empty { display: none; }
+.update-msg[data-kind=ok] { color: var(--ok); font-weight: 600; }
+.update-msg[data-kind=warn] { color: var(--warn); font-weight: 600; }
+.update-msg[data-kind=error] { color: var(--red-ink); font-weight: 600; }
+.update-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+.update-actions:has(#btn-update[hidden]) { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .details { transition: opacity 120ms ease, overlay 120ms allow-discrete, display 120ms allow-discrete; transform: none; }

@@ -277,7 +277,20 @@
 </footer>
 <div id="help" class="details help-pop" popover role="dialog" aria-labelledby="help-title"><section><h2 id="help-title"></h2><div id="help-body"></div></section></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<div class="version-bar"><span class="version num" id="version" aria-label="Version"></span></div>
+<div id="update" class="details update-pop" popover role="dialog" aria-labelledby="update-title">
+  <section>
+    <h2 id="update-title">Update Roundworks</h2>
+    <p>Installed: <b class="num" id="update-current"></b></p>
+    <p>Download a newer <b>roundworks-&lt;version&gt;.zip</b> from the <a href="https://github.com/Detalo/roundworks-360-splat-prep/releases" target="_blank" rel="noopener">releases page</a> and choose it here. Roundworks installs it and restarts. Settings, programs and projects stay; the old version is kept as a backup and comes back if the new one does not start.</p>
+    <div class="update-row">
+      <label class="btn btn-sm file-btn" id="update-pick">Choose zip…<input type="file" id="update-file" accept=".zip,application/zip"></label>
+      <span class="update-file-name" id="update-file-name"></span>
+    </div>
+    <p class="update-msg" id="update-msg" role="status" aria-live="polite"></p>
+    <div class="update-actions"><button type="button" class="btn btn-sm btn-primary" id="btn-update" hidden>Install and restart</button></div>
+  </section>
+</div>
+<div class="version-bar"><button type="button" class="version num" id="version" aria-label="Version and updates" aria-haspopup="dialog" aria-controls="update"></button></div>
 <script src="app.js"></script>
 </body>
 </html>

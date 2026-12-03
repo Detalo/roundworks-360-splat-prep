@@ -2,6 +2,18 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.1.0-beta.6 – pre-release
+
+Beta for testing, from the `beta/pose-check` branch. The normal download stays on 1.0.0 until
+this is finished.
+
+- **Update from the app.** Click the version number at the bottom right, choose a newer
+  `roundworks-<version>.zip`, and Roundworks checks it, installs it and restarts; no unzipping into
+  the folder by hand. The old version is kept as a backup and comes back by itself if the new one
+  does not start. Settings, programs and projects stay. Works from this version on; to get here
+  from 1.0.0, unzip once by hand.
+- The Windows launcher keeps the server call on one line, so an update can replace it while it runs.
+
 ## 1.1.0-beta.5 – pre-release
 
 Beta for testing, from the `beta/pose-check` branch. The normal download stays on 1.0.0 until

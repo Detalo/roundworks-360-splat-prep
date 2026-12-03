@@ -171,6 +171,12 @@ def plan(body):
             "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
 
 
+def update_state():
+    """- whether the app can restart itself after an update, and what the last update did"""
+    from . import update
+    return {"restartable": os.environ.get("ROUNDWORKS_CHILD") == "1", "last": update.last_result()}
+
+
 def project_state(project):
     """- what an existing project folder contains (frames, views, model)"""
     p = Path(project).expanduser()
@@ -306,6 +312,7 @@ class Handler(BaseHTTPRequestHandler):
                                         "tools": tool_status(), "settings": load_settings(),
                                         "templates": trainers.templates(),
                                         "dji_lut": str(luts.dji_lut_path()) if luts.dji_lut_available() else None,
+                                        "update": update_state(),
                                         "presets": {k: {"views": len(v["dirs"]) * 2,
                                                         "fov": v["fov"]} for k, v in g.PRESETS.items()}})
             if u.path == "/api/frame":
@@ -345,7 +352,24 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "forbidden"})
         u = urlparse(self.path)
         try:
+            if u.path == "/api/update/upload":
+                from . import update
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    raise ValueError("Bad Content-Length.") from None
+                return self._send(200, update.save_upload(self.rfile.read, n))
             b = self._body()
+            if u.path == "/api/update/apply":
+                from . import update
+                if any(j.state["status"] == "running" for j in JOBS.values()):
+                    raise ValueError("A run is still going. Let it finish or cancel it, then update.")
+                res = update.apply(lambda m: print(m, flush=True))
+                res["restart"] = os.environ.get("ROUNDWORKS_CHILD") == "1"
+                if res["restart"]:
+                    # answer first, then hand over to the supervisor, which starts the new version
+                    threading.Timer(0.5, lambda: os._exit(update.RESTART)).start()
+                return self._send(200, res)
             if u.path == "/api/probe":
                 info = get_info(b["path"])
                 d = info.to_dict()
@@ -416,7 +440,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    """- serve on the first free port from 8790"""
+    """- serve on the first free port from 8790
+    - started by the user: runs the server as a child process, so an update can restart it"""
+    from . import update
+    if os.environ.get("ROUNDWORKS_CHILD") != "1":
+        sys.exit(update.supervise(sys.argv[1:], dict(os.environ)))
+    if update.PENDING.exists():
+        threading.Timer(update.START_GRACE, update.confirm).start()   # still running: the update stands
     port = int(os.environ.get("OSV2SPLAT_PORT", "8790"))
     srv = None
     for p in range(port, port + 20):

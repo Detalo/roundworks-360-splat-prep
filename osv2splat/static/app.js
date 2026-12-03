@@ -1481,6 +1481,88 @@ for (const [anchor, title, paras] of HELP) {
   } else host.append(i);
 }
 
+/* ---------------------------------------------------------------- update from a release zip */
+// - the zip goes to the server, which says what it holds; installing restarts the server,
+//   and the page reloads once the new version answers
+function updateMsg(text, kind) {
+  $("update-msg").textContent = text;
+  if (kind) $("update-msg").dataset.kind = kind; else delete $("update-msg").dataset.kind;
+}
+$("version").addEventListener("click", () => {
+  $("update-current").textContent = state.status ? state.status.version : "";
+  $("update").togglePopover();
+});
+$("update-file").addEventListener("change", async () => {
+  const f = $("update-file").files[0];
+  $("btn-update").hidden = true;
+  if (!f) return;
+  $("update-file-name").textContent = f.name;
+  updateMsg("Checking the zip…");
+  try {
+    const r = await fetch("/api/update/upload", { method: "POST", headers: { "Content-Type": "application/zip" }, body: f });
+    const info = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(info.error || `${r.status} ${r.statusText}`);
+    if (info.newer) {
+      updateMsg(`Version ${info.version}, newer than ${info.current}.`, "ok");
+      $("btn-update").textContent = "Install and restart";
+    } else {
+      updateMsg(info.same ? `This is version ${info.version}, the one already installed.`
+                          : `Version ${info.version} is older than ${info.current}. Installing it goes back.`, "warn");
+      $("btn-update").textContent = info.same ? "Install again" : "Go back to this version";
+    }
+    $("btn-update").hidden = false;
+  } catch (e) {
+    updateMsg(e.message, "error");
+  }
+  $("update-file").value = "";
+});
+$("btn-update").addEventListener("click", async () => {
+  const running = state.jobState && state.jobState.status === "running";
+  if (running) { updateMsg("A run is still going. Let it finish or cancel it, then update.", "error"); return; }
+  $("btn-update").disabled = true;
+  updateMsg("Installing…");
+  try {
+    const res = await api("/api/update/apply", {});
+    if (!res.restart) {
+      updateMsg(`Installed ${res.to}. Close Roundworks and start it again to use it.`, "ok");
+      return;
+    }
+    updateMsg(`Installed ${res.to}. Restarting…`);
+    const deadline = Date.now() + 90000;
+    const wait = async () => {
+      try {
+        const st = await api("/api/status");
+        if (st.version !== res.from) { sessionStorage.setItem("roundworks-updated", st.version); location.reload(); return; }
+        if (st.update && st.update.last && st.update.last.result === "rolled back") {
+          updateMsg(`${res.to} did not start, so ${res.from} was put back.`, "error");
+          $("btn-update").disabled = false;
+          return;
+        }
+      } catch (e) { /* restarting */ }
+      if (Date.now() < deadline) setTimeout(wait, 1000);
+      else updateMsg("Roundworks did not come back. Start it again with the launcher.", "error");
+    };
+    setTimeout(wait, 1500);
+  } catch (e) {
+    updateMsg(e.message, "error");
+    $("btn-update").disabled = false;
+  }
+});
+function announceUpdate(st) {
+  // say once what the last update did
+  if (sessionStorage.getItem("roundworks-updated") === st.version) {
+    sessionStorage.removeItem("roundworks-updated");
+    toast(`Updated to ${st.version}.`);
+    return;
+  }
+  const last = st.update && st.update.last;
+  if (!last || last.result !== "rolled back") return;
+  const key = `${last.result}:${last.from}:${last.to}`;
+  if (localStorage.getItem("roundworks-update-seen") === key) return;
+  localStorage.setItem("roundworks-update-seen", key);
+  toast(`${last.to} did not start, so ${last.from} was put back.`);
+}
+
 /* ---------------------------------------------------------------- boot */
 // - load status, restore last session
 (async function boot() {
@@ -1498,6 +1580,7 @@ for (const [anchor, title, paras] of HELP) {
     return;
   }
   $("version").textContent = `v${state.status.version}`;
+  announceUpdate(state.status);
   renderTools();
   const saved = loadLocal();
   applyOptions(saved.options);

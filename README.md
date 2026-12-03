@@ -42,7 +42,7 @@ Or download `roundworks-<version>.zip` from the [latest release](https://github.
 
 The first start installs everything that is missing (Python, FFmpeg, COLMAP, Brush) and opens the app at `http://127.0.0.1:8790/`. Step-by-step guide: [INSTALLATION.md](INSTALLATION.md).
 
-**Updates:** run the Terminal command again (macOS), or download the newer release and unzip it over the old folder. Settings, projects and the installed programs are kept.
+**Updates:** download the newer `roundworks-<version>.zip`, click the version number at the bottom right of the app and choose the zip. Roundworks installs it and restarts; settings, projects and the installed programs are kept. (Also possible: run the Terminal command again on macOS, or unzip the release over the old folder.)
 
 ## Tips
 

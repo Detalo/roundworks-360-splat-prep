@@ -45,7 +45,15 @@ Each hardware decoder is tested on the opened file. The first one that delivers 
 
 ## Updates
 
-**Updates:** download the newer release and unzip it over the old folder. The `.venv` in that folder, the settings (`~/.osv2splat`), the installed programs and your projects stay.
+**Updates from the app:** click the version number at the bottom right and choose a newer `roundworks-<version>.zip` from the releases page. The app checks the zip first (one folder `roundworks-<version>/` with `osv2splat/__init__.py`; paths that leave the folder, links and oversized files are refused) and says whether it is newer, the same or older. **Install and restart** then:
+
+1. copies every file the update touches, and the whole `osv2splat/` folder, to `.update/backup-<old version>/` (only the latest backup is kept),
+2. replaces the files one by one (written next to the target, then renamed over it), deletes code files the new version no longer has, and installs the Python packages again if `requirements.txt` changed,
+3. restarts: the launcher starts a small supervisor that runs the server as a child process; the server exits with code 3, the supervisor starts the new version, and the page reloads once it answers.
+
+If the new version exits with an error within 30 seconds, the supervisor puts the backup back and starts the old version again; the app says so. `.venv`, the settings (`~/.osv2splat`), the installed programs and your projects are never touched. An update is refused while a run is going. Tested on macOS (update, removed files, roll-back after a broken version); the Windows path is written the same way but not tested yet.
+
+**By hand:** download the newer release and unzip it over the old folder. The same things stay.
 
 **Making a release** (maintainers): set the version in `osv2splat/__init__.py`, add its section to `CHANGELOG.md`, commit to `main`, then `python scripts/make_release.py --publish`. It builds `dist/roundworks-<version>.zip` with `git archive`, tags `v<version>` and creates the GitHub release with that file and the changelog section as notes.
 

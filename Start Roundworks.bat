@@ -26,9 +26,9 @@ if errorlevel 1 goto :failed
 rem install missing programs (does nothing when everything is there)
 ".venv\Scripts\python.exe" -m osv2splat.install --quiet-if-done
 
-".venv\Scripts\python.exe" -m osv2splat.server
-pause
-exit /b 0
+rem one line on purpose: an update may replace this file while it runs, and cmd reads a script
+rem line by line, so nothing after the server may come from a later line
+".venv\Scripts\python.exe" -m osv2splat.server & pause & exit /b 0
 
 :findpy
 set "PY="

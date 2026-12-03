@@ -62,6 +62,8 @@ After that, a double-click on `Start Roundworks.command` is enough.
 
 **Check the setup:** drag an `.OSV` file onto **`Check setup.bat`**. It shows every program found, the graphics card, which video decoder works for the file and how fast it is. If it says `FAIL` anywhere, pass that output on.
 
+**Update Roundworks:** click the version number at the bottom right of the app and choose the newer `roundworks-<version>.zip`; it installs and restarts itself.
+
 **Reinstall or update programs:** run `Install programs.bat`. To get a newer version, delete the folder `%LOCALAPPDATA%\OSV2Splat\tools` first.
 
 ## Without the start script (both systems)
