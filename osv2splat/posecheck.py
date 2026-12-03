@@ -1,9 +1,17 @@
-"""Pose check after COLMAP: frames that do not fit the camera path.
+"""Pose check after COLMAP: frames whose pose does not fit, so the splat gets no offset.
 
-- the camera path is followed in recording order; a step much faster than the steps around it
-  is a jump (speed per second, so uneven frame spacing does not count)
-- one frame off the path, out and back again: placed again on its own against the fixed model
-  (image_deleter + image_registrator, about a second); still off -> removed
+What counts as wrong, per frame (all views of a frame move together):
+- turned away from the camera's own orientation: the Osmo 360 records its attitude for every
+  video frame (gyro + accelerometer). It agrees with COLMAP to ~0.4°; more than 2° is wrong.
+- out and back: a jump off the camera path and straight back (speed per second, so uneven frame
+  spacing does not count)
+- off the expected position: far from a curve through its neighbours in time. That estimate is too
+  rough to delete for (median ~13 % of a step, up to ~150 % where the walk changes), so such
+  frames are only placed again.
+
+What happens:
+- wrong frames are placed again on their own against the fixed rest of the model
+  (image_deleter + image_registrator, about a second); still wrong -> removed
 - a jump after which the path goes on normally is a break between two parts of the model:
   the smaller part is removed, if it is at most a third of the frames, else only a warning
 - never two neighbouring frames removed as single outliers, at most 10 % of the frames
@@ -16,6 +24,7 @@ Command line, for projects made before the check existed:
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import re
 import shutil
@@ -31,6 +40,9 @@ from .tools import tool_env, tool_path
 MIN_CHECK_FRAMES = 8     # fewer frames say nothing about what a normal step is
 JUMP = 3.0               # a step faster than this many times the steps around it is a jump
 WINDOW = 4               # steps on either side that set the local speed
+ROT_MAX_DEG = 2.0        # COLMAP vs the camera's attitude; clean models agree within ~1°
+ATT_WINDOW = 5           # frames on either side that align the camera's attitude locally (drift)
+OFF_PATH = 0.75          # this share of a local step off the expected position: placed again
 MAX_OUTLIERS = 0.10      # at most this share of the frames is removed as single outliers
 MAX_BREAK_PART = 1 / 3   # a part cut off by a break is removed only up to this share
 REMOVED = "images_removed"
@@ -44,24 +56,30 @@ def frame_key(name: str) -> str | None:
 
 
 def frame_path(model: Path, times: dict):
-    """- registered frames in recording order: (keys, times, centres)
-    - a frame's centre is the mean of its views' centres (equal with a fixed rig)"""
-    groups = {}
+    """Registered frames in recording order: (keys, times, centres, rotations).
+    - a frame's centre is the mean of its views' centres (equal with a fixed rig)
+    - rotation: camera-to-world of one view that (nearly) every frame has, None where it is missing"""
+    groups, rots, views = {}, {}, {}
     for name, (q, t) in read_images_bin(model / "images.bin").items():
         key = frame_key(name)
         if key is None:
             continue
+        view = re.split(r"[\\/]", name, maxsplit=1)[0]
         R = _rotmat(q)
         groups.setdefault(key, []).append(-R.T @ np.array(t))
+        rots.setdefault(key, {})[view] = R.T
+        views[view] = views.get(view, 0) + 1
+    ref = min(views, key=lambda v: (-views[v], v)) if views else None
     keys = sorted(groups, key=lambda k: (times.get(k, int(k[1:])), k))
     return (keys, np.array([float(times.get(k, int(k[1:]))) for k in keys]),
-            np.array([np.mean(groups[k], axis=0) for k in keys]).reshape(-1, 3))
+            np.array([np.mean(groups[k], axis=0) for k in keys]).reshape(-1, 3),
+            [rots[k].get(ref) for k in keys])
 
 
 def find_problems(t, C):
-    """Single outliers and breaks on a camera path.
+    """Jumps on a camera path.
     - t: times in seconds (ascending), C: camera centres, both in recording order
-    - returns (outliers, breaks): frame positions off the path, step positions i (between frame i and i+1)
+    - returns (outliers, breaks): frames out and back again, step positions i (between frame i and i+1)
     """
     n = len(C)
     if n < MIN_CHECK_FRAMES:
@@ -87,10 +105,95 @@ def find_problems(t, C):
     return outliers, breaks
 
 
+def off_path(t, C):
+    """- distance of every frame from the position its neighbours predict for its time,
+      in local steps (nan where a side has no neighbour)
+    - prediction: a curve (quadratic in time) through up to two frames on either side"""
+    n = len(C)
+    out = np.full(n, np.nan)
+    steps = np.linalg.norm(np.diff(C, axis=0), axis=1)
+    floor = 0.25 * float(np.median(steps)) if len(steps) else 0.0
+    for k in range(1, n - 1):
+        idx = [j for j in (k - 2, k - 1, k + 1, k + 2) if 0 <= j < n]
+        coef = np.polyfit(t[idx], C[idx], 2 if len(idx) >= 4 else 1)
+        guess = np.array([np.polyval(coef[:, d], t[k]) for d in range(3)])
+        local = max(float(np.median(steps[max(0, k - 2):k + 2])), floor, 1e-9)
+        out[k] = np.linalg.norm(C[k] - guess) / local
+    return out
+
+
+def _so3(M):
+    """- nearest rotation matrix"""
+    U, _, Vt = np.linalg.svd(M)
+    return U @ np.diag([1.0, 1.0, np.sign(np.linalg.det(U @ Vt))]) @ Vt
+
+
+def _angle(A, B):
+    return float(np.degrees(np.arccos(np.clip((np.trace(A @ B.T) - 1) / 2, -1, 1))))
+
+
+def attitude_residuals(R, Q):
+    """How far each frame's COLMAP rotation is from the camera's own attitude, in degrees.
+    - R: camera-to-world rotations from COLMAP, Q: the camera's attitude matrices (None = missing)
+    - camera and COLMAP differ by a fixed turn on each side: R ≈ W · Q · X. X (body to view) is
+      solved once; W (COLMAP world to the camera's world) per frame from its neighbours, without the
+      frame itself, so slow gyro drift does not count
+    - nan where either is missing"""
+    ok = [i for i in range(len(R)) if R[i] is not None and Q[i] is not None]
+    res = np.full(len(R), np.nan)
+    if len(ok) < MIN_CHECK_FRAMES:
+        return res
+    best = None
+    for perm in itertools.permutations(range(3)):   # every axis order as a start, the best one wins
+        for signs in itertools.product((1.0, -1.0), repeat=3):
+            X = np.zeros((3, 3))
+            X[range(3), perm] = signs
+            if np.linalg.det(X) < 0:
+                continue
+            use = ok
+            for it in range(12):
+                W = _so3(sum(R[i] @ X.T @ Q[i].T for i in use))
+                X = _so3(sum(Q[i].T @ W.T @ R[i] for i in use))
+                err = {i: _angle(R[i], W @ Q[i] @ X) for i in ok}
+                if it >= 4:  # leave wrong frames out of the fit
+                    med = float(np.median(list(err.values())))
+                    use = [i for i in ok if err[i] <= max(3 * med, ROT_MAX_DEG)] or ok
+            score = float(np.median(list(err.values())))
+            if best is None or score < best[0]:
+                best = (score, X)
+    X = best[1]
+    for k in ok:
+        near = [i for i in ok if i != k and abs(i - k) <= ATT_WINDOW]
+        W = _so3(sum(R[i] @ X.T @ Q[i].T for i in near))
+        res[k] = _angle(R[k], W @ Q[k] @ X)
+    return res
+
+
 def parts(n, breaks):
     """- frame ranges between breaks, largest first"""
     edges = [0, *[b + 1 for b in breaks], n]
     return sorted((range(a, b) for a, b in zip(edges, edges[1:]) if b > a), key=len, reverse=True)
+
+
+def load_attitude(project: Path, times: dict):
+    """- {frame key: attitude matrix} from the recording, or None (ordinary video, file moved, no data)"""
+    try:
+        from . import osv
+        source = json.loads((project / "project.json").read_text()).get("source")
+        if not source or not Path(source).is_file():
+            return None
+        info = osv.probe(source)
+        quats = osv.read_attitude(info)
+    except Exception:  # noqa: BLE001 - the check works without the camera's attitude, only less strictly
+        return None
+    if not quats:
+        return None
+    out = {}
+    for key, t in times.items():
+        i = int(round(float(t) * info.fps))
+        if 0 <= i < len(quats) and quats[i]:
+            out[key] = _rotmat(quats[i])
+    return out or None
 
 
 class PoseCheck:
@@ -105,8 +208,9 @@ class PoseCheck:
         self.work = project / "colmap" / "posecheck"
         meta = json.loads((project / "colmap" / "views.json").read_text())
         self.times = {f"f{f['index']:05d}": f.get("time", f["index"]) for f in meta.get("frames", [])}
+        self.attitude = None
         self.removed = {}   # frame key -> reason
-        self.replaced = []  # frame keys placed again successfully
+        self.replaced = []  # frame keys that moved when placed again
         self.warning = None
         self.step = 0
 
@@ -143,64 +247,104 @@ class PoseCheck:
     def _when(self, key):
         return f"{key} ({self.times[key]:g} s)" if key in self.times else key
 
+    def inspect(self, model: Path):
+        """- (keys, centres, wrong {key: reason}, off-path keys, breaks) of one model"""
+        keys, t, C, R = frame_path(model, self.times)
+        outliers, breaks = find_problems(t, C)
+        wrong = {keys[k]: "jumps off the camera path and back" for k in outliers}
+        if self.attitude:
+            res = attitude_residuals(R, [self.attitude.get(k) for k in keys])
+            for k in np.flatnonzero(res > ROT_MAX_DEG):
+                wrong.setdefault(keys[k], f"turned {res[k]:.1f}° away from the camera's own orientation")
+        # expected positions from the frames that are not already known to be wrong
+        rest = [i for i, k in enumerate(keys) if k not in wrong]
+        off = off_path(t[rest], C[rest]) if len(rest) >= 3 else np.zeros(len(rest))
+        soft = [keys[rest[j]] for j in np.flatnonzero(off > OFF_PATH)]
+        return keys, C, wrong, soft, breaks
+
+    def _allowed(self, order, bad):
+        """- removing these frames as single outliers stays within the limits"""
+        pos = sorted(order.index(k) for k in bad)
+        neighbours = any(b - a == 1 for a, b in zip(pos, pos[1:]))
+        return len(bad) <= max(1, int(MAX_OUTLIERS * len(order))) and not neighbours
+
+    def _triangulate(self, model: Path) -> Path:
+        """- points again for the final poses (removing frames drops the points only they saw);
+          poses stay exactly as they are"""
+        out = self._out("points")
+        try:
+            self._colmap("point_triangulator", "--database_path", self.db, "--image_path", self.project / "images",
+                         "--input_path", model, "--output_path", out, "--clear_points", "0",
+                         "--refine_intrinsics", "0", "--Mapper.ba_refine_sensor_from_rig", "0",
+                         "--Mapper.fix_existing_frames", "1")
+        except RuntimeError as e:
+            self.log(f"Adding points again failed, keeping the points as they are: {str(e).splitlines()[0]}")
+            return model
+        return out if (out / "points3D.bin").exists() else model
+
     def run(self, model: Path) -> Path:
         """- checked model (model itself if nothing changed)"""
+        start = model
+        model = self._check(model)
+        if model != start:
+            model = self._triangulate(model)
+        return model
+
+    def _check(self, model: Path) -> Path:
         if self.work.exists():
             shutil.rmtree(self.work)
         self.work.mkdir(parents=True)
-        keys, t, C = frame_path(model, self.times)
+        keys = frame_path(model, self.times)[0]
         if len(keys) < MIN_CHECK_FRAMES:
             self.log(f"Pose check skipped: {len(keys)} frames are too few to tell a normal step "
                      f"(needs {MIN_CHECK_FRAMES}).")
             return model
-        outliers, breaks = find_problems(t, C)
-        if not outliers and not breaks:
-            self.log(f"Pose check: all {len(keys)} frames follow the camera path.")
+        self.attitude = load_attitude(self.project, self.times)
+        self.log("Pose check: comparing every frame with the camera's own orientation." if self.attitude else
+                 "Pose check: no orientation data from the camera (ordinary video or recording moved); "
+                 "checking the camera path only.")
+        keys, C, wrong, soft, breaks = self.inspect(model)
+        if not wrong and not soft and not breaks:
+            self.log(f"Pose check: all {len(keys)} frames fit.")
             return model
 
-        # 1) single outliers: place again, remove if still off
-        if outliers:
-            names = ", ".join(self._when(keys[k]) for k in outliers)
-            neighbours = any(b - a == 1 for a, b in zip(outliers, outliers[1:]))
-            if len(outliers) > max(1, int(MAX_OUTLIERS * len(keys))) or neighbours:
-                self.warning = (f"{len(outliers)} frames do not fit the camera path ({names}). They were kept: "
-                                "this many, or neighbouring ones, usually mean the whole model is unreliable.")
-                self.log("Pose check: " + self.warning)
+        # 1) wrong or doubtful frames: place again, remove the ones still wrong
+        check = sorted(set(wrong) | set(soft), key=keys.index)
+        if check:
+            for k in check:
+                self.log(f"Pose check: {self._when(k)} "
+                         f"{wrong.get(k, 'is far from where its neighbours put it')}; placing it again.")
+            before = {k: C[keys.index(k)] for k in check}
+            placed = self._register(self._delete(model, check, "check"))
+            if placed is None:
+                bad = {k: wrong[k] + "; could not be placed again" for k in wrong}
+                model = self._remove(model, keys, bad, keep_if_too_many=model)
             else:
-                self.log(f"Pose check: {len(outliers)} frame(s) off the camera path, placing them again: {names}")
-                off = [keys[k] for k in outliers]
-                placed = self._register(self._delete(model, off, "outliers"))
-                if placed is None:
-                    model = self._delete(model, off, "removed")
-                    for k in off:
-                        self.removed[k] = "off the camera path; could not be placed again"
-                else:
-                    keys2, t2, C2 = frame_path(placed, self.times)
-                    out2, _ = find_problems(t2, C2)
-                    still = {keys2[k] for k in out2}
-                    bad = [k for k in off if k not in keys2 or k in still]
-                    bad += [k for k in still if k not in off and k not in keys]  # newly placed, also off
-                    model = self._delete(placed, bad, "removed") if bad else placed
-                    for k in bad:
-                        self.removed[k] = "off the camera path, again after placing it once more"
-                    self.replaced = [k for k in off if k not in bad]
-                    if self.replaced:
-                        self.log("Placed again and now on the path: "
-                                 + ", ".join(self._when(k) for k in self.replaced))
+                keys2, C2, wrong2, _, _ = self.inspect(placed)
+                bad = {k: (wrong2[k] if k in wrong2 else "could not be placed again") + ", also after placing it again"
+                       for k in check if k not in keys2 or k in wrong2}
+                bad.update({k: r + " (newly placed)" for k, r in wrong2.items() if k not in keys})
+                step = float(np.median(np.linalg.norm(np.diff(C, axis=0), axis=1)))
+                self.replaced = [k for k in check if k in keys2 and k not in bad
+                                 and np.linalg.norm(C2[keys2.index(k)] - before[k]) > 0.1 * step]
+                if self.replaced:
+                    self.log("Placed again at a new position: " + ", ".join(self._when(k) for k in self.replaced))
+                kept = [k for k in check if k in keys2 and k not in bad and k not in self.replaced]
+                if kept:
+                    self.log("Placed again at the same position, so it fits the model: "
+                             + ", ".join(self._when(k) for k in kept))
+                model = self._remove(placed, keys, bad, keep_if_too_many=placed)
 
         # 2) breaks: keep the largest part
-        keys, t, C = frame_path(model, self.times)
-        _, breaks = find_problems(t, C)
+        keys, _, _, _, breaks = self.inspect(model)
         if breaks:
             ps = parts(len(keys), breaks)
             cut = [keys[i] for p in ps[1:] for i in p]
             where = ", ".join(f"between {keys[i]} and {keys[i + 1]}" for i in breaks)
             if len(cut) > MAX_BREAK_PART * len(keys):
-                msg = (f"The camera path breaks {where}; the parts are {', '.join(str(len(p)) for p in ps)} frames "
-                       "long. Nothing was removed because the smaller part is too large. Try more frames per "
-                       "second or a shorter time range.")
-                self.warning = (self.warning + " " if self.warning else "") + msg
-                self.log("Pose check: " + msg)
+                self._warn(f"The camera path breaks {where}; the parts are {', '.join(str(len(p)) for p in ps)} "
+                           "frames long. Nothing was removed because the smaller part is too large. Try more "
+                           "frames per second or a shorter time range.")
             else:
                 self.log(f"Pose check: the camera path breaks {where}. Keeping the largest part "
                          f"({len(ps[0])} frames), removing {len(cut)}.")
@@ -208,6 +352,25 @@ class PoseCheck:
                 for k in cut:
                     self.removed[k] = "in a smaller part of the model, cut off by a jump in the camera path"
         return model
+
+    def _remove(self, model, order, bad, keep_if_too_many):
+        """- model without the bad frames, or unchanged with a warning when that would remove too many"""
+        if not bad:
+            return model
+        if not self._allowed(order, bad):
+            self._warn(f"{len(bad)} frames do not fit ({', '.join(self._when(k) for k in bad)}). They were kept: "
+                       "this many, or neighbouring ones, usually mean the whole model is unreliable.")
+            # frames COLMAP could not place again are gone from that model either way: say so
+            there = set(frame_path(keep_if_too_many, self.times)[0])
+            self.removed.update({k: r for k, r in bad.items() if k not in there})
+            return keep_if_too_many
+        self.removed.update(bad)
+        self.log("Pose check: removing " + ", ".join(self._when(k) for k in bad))
+        return self._delete(model, list(bad), "removed")
+
+    def _warn(self, msg):
+        self.warning = (self.warning + " " if self.warning else "") + msg
+        self.log("Pose check: " + msg)
 
     def move_removed(self):
         """- images and masks of removed frames -> images_removed/, with removed_frames.txt"""
@@ -253,7 +416,7 @@ def restore_removed(project: Path, log=print) -> int:
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Check the camera path of a Roundworks project and remove frames "
+    ap = argparse.ArgumentParser(description="Check the camera poses of a Roundworks project and remove frames "
                                              "that do not fit (writes sparse/0 again).")
     ap.add_argument("project")
     ap.add_argument("--dry-run", action="store_true", help="Only report, change nothing")
@@ -269,16 +432,16 @@ def main(argv=None):
         print(f"{REMOVED}/ exists already: this project was checked before. Run COLMAP again to start over.",
               file=sys.stderr)
         return 1
+    check = PoseCheck(project, db, lambda m, verbose=False: None if verbose else print(m), threading.Event())
     if a.dry_run:
-        times = {f"f{f['index']:05d}": f.get("time", f["index"])
-                 for f in json.loads((project / "colmap" / "views.json").read_text()).get("frames", [])}
-        keys, t, C = frame_path(model, times)
-        outliers, breaks = find_problems(t, C)
-        print(f"{len(keys)} frames registered.")
-        print("Off the path:", ", ".join(keys[k] for k in outliers) or "none")
+        check.attitude = load_attitude(project, check.times)
+        keys, _, wrong, soft, breaks = check.inspect(model)
+        print(f"{len(keys)} frames registered; camera orientation {'used' if check.attitude else 'not available'}.")
+        for k, r in wrong.items():
+            print(f"Wrong: {check._when(k)}: {r}")
+        print("Far from the expected position (only placed again):", ", ".join(soft) or "none")
         print("Breaks:", ", ".join(f"{keys[i]} | {keys[i + 1]}" for i in breaks) or "none")
         return 0
-    check = PoseCheck(project, db, lambda m, verbose=False: None if verbose else print(m), threading.Event())
     result = check.run(model)
     if result != model:
         tmp = project / "sparse" / "0_checked"

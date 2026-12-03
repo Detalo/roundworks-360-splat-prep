@@ -108,10 +108,21 @@ COLMAP may *refine* the rig (mainly the few-centimetre gap between the lenses, w
 
 ## Pose check
 
-*Beta (1.1.0-beta.1).* On by default; untick **COLMAP → Check the camera path** (command line: `--no-pose-check`) to keep the model exactly as COLMAP made it. After solving, the tool follows the camera path in recording order (one position per frame, the rig's views move together) and looks at the speed between neighbouring frames, per second of video, so uneven frame spacing does not count. A step at least 3× faster than the steps both before and after it is a **jump**. Standing still or speeding up does not count: a change of pace is matched on one side.
+*Beta (1.1.0-beta.2).* On by default; untick **COLMAP → Check the camera path** (command line: `--no-pose-check`) to keep the model exactly as COLMAP made it. Its aim: no frame with a wrong pose reaches the trainer, because a wrong pose shows up as an offset or a ghost in the splat. One pose per frame is checked, since the rig's views move together.
 
-- **One frame off the path**, out and back again: the frame is taken out of the model (`colmap image_deleter`) and placed again on its own against the fixed rest of the model (`colmap image_registrator`, about a second). This is a different method than the mapper's, so it can land elsewhere. If it is still off the path, or cannot be placed, it is removed.
+**What counts as wrong:**
+
+- **Turned away from the camera's own orientation.** The Osmo 360 stores its attitude for every video frame in the recording (field 3.2.9 of the `djmd` track, fused by the camera from its gyro and accelerometer). After lining it up with COLMAP (one fixed turn between the camera body and the view, one between the two worlds, the latter per frame from its neighbours so slow gyro drift does not count), the two agree to about 0.4° and within 1° on a clean model. More than **2°** is wrong. This needs the original `.OSV` where the project was made from; ordinary videos have no such data.
+- **Out and back.** The camera path is followed in recording order, as speed per second of video, so uneven frame spacing does not count. A step at least 3× faster than the steps both before and after it is a **jump**; a frame with a jump in and a jump out is wrong. Standing still or speeding up does not count: a change of pace is matched on one side.
+- **Far from the expected position.** A curve through the two frames on either side, in time, says where a frame should be. That estimate is rough (median 13 % of a step, up to 150 % where the walk changes), so a frame more than 0.75 of a step off is only placed again, never removed for that alone. Orientation can't be estimated this way at all (5° median error while turning), which is why the camera's attitude is used for it.
+
+The camera's position cannot be taken from the recording: there is no GPS, and position from the accelerometer drifts within seconds.
+
+**What happens:**
+
+- **Wrong or doubtful frames** are taken out of the model (`colmap image_deleter`) and placed again on their own against the fixed rest of the model (`colmap image_registrator`, about a second). In tests, a frame turned by 8° and one moved off the path both came back to within 0.02° of their original pose. Frames that are still wrong, or cannot be placed, are removed.
 - **A break**, after which the path goes on normally: the model consists of two parts that do not fit together. Placing one frame again does not help there, so the smaller part is removed, as long as it is at most a third of the frames. Beyond that the result only warns.
+- **Points again.** When frames were placed again or removed, `colmap point_triangulator` adds the 3D points for the final poses. The poses stay exactly as they are; removing a frame no longer thins out the point cloud.
 - Limits: the check needs at least 8 frames. It never removes two neighbouring frames as single outliers and at most 10 % of the frames that way; more than that means the whole model is unreliable, and it only warns.
 
 Removed frames are left out of `sparse/0`, their images and masks move to `images_removed/`, and `images_removed/removed_frames.txt` lists each frame with its time and the reason. The log and the result line say how many were placed again or removed. Running COLMAP again puts everything back first. Running the Frames stage again deletes `images_removed/`.

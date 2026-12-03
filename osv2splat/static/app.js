@@ -1259,8 +1259,8 @@ const HELP = [
     "<b>GPU if usable</b> uses an NVIDIA card with the COLMAP CUDA build when the build supports the card, and falls back to the CPU automatically otherwise.",
     "<b>CPU only</b> skips the GPU from the start. On the CPU, COLMAP uses at most 4096 features per image, about 5x faster for the same result."]],
   ["#pose-check", "Check the camera path", [
-    "After COLMAP, follows the camera from frame to frame and looks for frames that jump off the path.",
-    "A single frame off the path is placed again on its own; if it is still off, it is removed. When the path breaks into two parts, the smaller part is removed. Removed frames move to <b>images_removed</b>, with the reason in <b>removed_frames.txt</b>, and come back on the next COLMAP run.",
+    "After COLMAP, checks every frame's pose, so no frame with a wrong pose ends up as an offset in the splat: its orientation against the one the Osmo 360 recorded itself (gyro), and its position against the camera path.",
+    "A wrong frame is placed again on its own; if it is still wrong, it is removed. When the path breaks into two parts, the smaller part is removed. Removed frames move to <b>images_removed</b>, with the reason in <b>removed_frames.txt</b>, and come back on the next COLMAP run.",
     "Untick it to keep the model exactly as COLMAP made it. <i>Beta.</i>"]],
   ["#trainer", "Trainer", [
     "The program that trains the Gaussian splat from the COLMAP project.",

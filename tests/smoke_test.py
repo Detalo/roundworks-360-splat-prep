@@ -80,6 +80,15 @@ cut = path.copy()
 cut[22:] += [6, 0, 0]
 check("pose check: break found", find_problems(t, cut) == ([], [21]), find_problems(t, cut))
 
+from osv2splat.posecheck import _rotmat, _so3, attitude_residuals  # noqa: E402
+
+turns = [_so3(np.eye(3) + 0.4 * rng.normal(size=(3, 3))) for _ in range(30)]   # camera attitude per frame
+W, X = _so3(rng.normal(size=(3, 3))), _rotmat([0.5, 0.5, -0.5, 0.5])
+colmap = [W @ q @ X for q in turns]
+colmap[12] = _rotmat([np.cos(0.04), 0, np.sin(0.04), 0]) @ colmap[12]           # 4.6° off
+res = attitude_residuals(colmap, turns)
+check("pose check: turned frame found", list(np.flatnonzero(res > 2.0)) == [12], str(np.round(res, 2)))
+
 # 5. the server starts and answers
 env = dict(os.environ, OSV2SPLAT_NO_BROWSER="1", OSV2SPLAT_PORT="8890", PYTHONUNBUFFERED="1")
 srv = subprocess.Popen([sys.executable, "-m", "osv2splat.server"], cwd=str(ROOT), env=env,

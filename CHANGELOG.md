@@ -2,6 +2,19 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.1.0-beta.2 – pre-release
+
+Beta for testing, from the `beta/pose-check` branch. The normal download stays on 1.0.0 until
+this is finished.
+
+- **The pose check uses the camera's own orientation.** The Osmo 360 records its attitude for every
+  video frame (from its gyro and accelerometer). It agrees with COLMAP to about 0.4°, so a frame
+  COLMAP turned more than 2° away is now found, placed again and, if still wrong, removed.
+- Frames far from where their neighbours put them in time are placed again as well. They are never
+  removed for that alone: the estimate is too rough.
+- After frames are placed again or removed, COLMAP adds the 3D points again for the final poses
+  (the poses stay exactly as they are), so removing a frame no longer thins out the point cloud.
+
 ## 1.1.0-beta.1 – pre-release
 
 Beta for testing, from the `beta/pose-check` branch. The normal download stays on 1.0.0 until
