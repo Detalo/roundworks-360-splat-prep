@@ -29,8 +29,10 @@ def main(argv=None):
     ap.add_argument("osv")
     ap.add_argument("project")
     ap.add_argument("--fps", type=float, default=1.0)
-    ap.add_argument("--frame-source", default="auto", choices=["auto", "keyframes", "every"],
-                    help="keyframes: fast, at most 1 per second (Osmo 360); every: sharpest of N; auto: keyframes up to the keyframe rate")
+    ap.add_argument("--frame-source", default="auto", choices=["auto", "keyframes", "every", "motion"],
+                    help="auto: keyframes up to the keyframe rate (without those taken while standing still, "
+                         "with the camera's motion data), every frame above; keyframes: all keyframes; every: "
+                         "sharpest of N; motion: by how the camera moved, from every frame (slower; fast turns)")
     ap.add_argument("--start", type=float, default=0)
     ap.add_argument("--end", type=float, default=0)
     ap.add_argument("--preset", default="standard", choices=["light", "standard", "dense"])

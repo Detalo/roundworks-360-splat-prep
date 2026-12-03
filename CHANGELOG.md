@@ -2,6 +2,23 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.2.0-beta.1 – pre-release
+
+Beta for testing, from the `beta/motion-frames` branch. The normal download stays on 1.1.0 until
+this is finished.
+
+- **No frames while standing still.** With the camera's motion data (Osmo 360), **Frame source →
+  Auto** leaves out the keyframes taken while you stood still: the same spot adds nothing, and it
+  saves COLMAP time (a 132 s walk in a park: 109 frames instead of 133; a 32 s stretch: 25 instead
+  of 32, all placed, 3 instead of 4 minutes). Walking and standing are
+  told apart by the accelerometer (walking shakes it by 0.15–0.3 g, standing under 0.05 g, even
+  while turning on the spot); a keyframe stays when the camera turned 30° since the last one.
+- **By movement** (new frame source, `--frame-source motion`): frames chosen from the whole video
+  by how the camera moved: *Per second* while walking, none while standing, one per 30° of
+  turning (an ordinary camera: 15°), the sharpest near each moment. For very fast turns. Slower
+  than keyframes, and the frames between keyframes are a little softer: on a test walk it placed
+  every image, but its poses matched the camera's orientation to 0.7° instead of 0.1°.
+
 ## 1.1.0 – 2026-12-03
 
 - **Pose check after COLMAP**, so no frame with a wrong pose ends up as an offset in the splat

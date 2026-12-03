@@ -151,7 +151,7 @@ def plan(body):
         return {"views": [{"name": "cam", "lens": 0, "keep": round(keep, 3), "used": bool(used),
                            "points": [[x0, y0], [x0 + bw, y0], [x0 + bw, y0 + bh], [x0, y0 + bh]]}],
                 "frames": fplan["count"], "images": fplan["count"] * used, "used": used,
-                "frame_mode": fplan["mode"], "frame_rate": fplan["rate"],
+                "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0),
                 "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
     views = g.make_views(body.get("preset", "standard"), 256, g.lens_indices(body.get("lenses")))
     out = []
@@ -167,7 +167,7 @@ def plan(body):
     frames = fplan["count"]
     used = sum(1 for v in out if v["used"])
     return {"views": outlines, "frames": frames, "images": frames * used, "used": used,
-            "frame_mode": fplan["mode"], "frame_rate": fplan["rate"],
+            "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0),
             "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
 
 

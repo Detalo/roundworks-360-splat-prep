@@ -143,7 +143,7 @@ _start_lock = threading.Lock()
 KEEP_JOBS = 5  # finished jobs kept for the UI; each holds its mask and log
 
 CHOICES = {
-    "frame_source": ("auto", "keyframes", "every"),
+    "frame_source": ("auto", "keyframes", "every", "motion"),
     "preset": ("light", "standard", "dense"),
     "lenses": ("both", "front", "back"),
     "colour": ("dji", "normal", "dlog", "custom"),

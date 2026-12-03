@@ -136,6 +136,22 @@ found = motion.gpmf_streams(nest("DEVC", nest("STRM", cori)))
 vals, scal = found.get("CORI", (np.zeros((1, 4)), np.ones(1)))
 check("GoPro orientation (CORI) read", vals.shape == (2, 4) and np.allclose(vals[0] / scal[0], q, atol=1e-4),
       str(vals))
+# frames by movement: 10 s walking straight, 10 s standing still, 5 s standing and turning 180°
+tt = np.arange(0, 25, 0.02)
+turn = np.clip((tt - 20) / 5, 0, 1) * np.pi
+walk = (tt < 10)
+acc = 1.0 + np.where(walk, 0.2 * np.sin(2 * np.pi * 2 * tt), 0.005 * np.sin(2 * np.pi * 3 * tt))
+att = motion.Attitude("test", tt, [motion.axis_angle_matrix([0, 0, a]) for a in turn], None, acc)
+moments = np.array(motion.movement_plan(att, 0, 25, 1.0, 30.0, 0.5))
+check("frames by movement: walking, standing, turning",
+      sum(moments < 10.01) in (10, 11) and sum((moments > 10.01) & (moments < 20)) == 0
+      and sum(moments >= 20) in (5, 6), str(np.round(moments, 2)))
+
+kept = motion.drop_still(att, list(np.arange(0.0, 25.0, 1.0)), 30.0)
+check("keyframes while standing still left out",
+      [k for k in kept if k < 10] == list(np.arange(0.0, 10.0, 1.0)) and not [k for k in kept if 10 < k < 20]
+      and 4 <= len([k for k in kept if k >= 20]) <= 6, str(kept))
+
 spin = motion.integrate_gyro(np.linspace(0, 1, 101), [[0, 0, np.pi / 2]] * 101)[-1]
 check("gyro integrated", np.allclose(spin, motion.axis_angle_matrix([0, 0, np.pi / 2]), atol=1e-6))
 
