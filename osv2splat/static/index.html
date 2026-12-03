@@ -173,6 +173,9 @@
             <select id="colmap-device"><option value="auto" selected>GPU if usable</option><option value="cpu">CPU only</option></select>
           </label>
         </div>
+        <div class="checks">
+          <label class="check"><input type="checkbox" id="pose-check" checked> Check the camera path</label>
+        </div>
         <p class="note" id="colmap-note"></p>
       </fieldset>
 
@@ -237,7 +240,7 @@
       <div class="run-stages" id="run-stages"><span class="idle">Not started</span></div>
       <div class="run-actions">
         <button type="button" class="btn btn-danger btn-sm" id="btn-cancel" hidden>Cancel run</button>
-        <button type="button" class="btn btn-quiet btn-sm" id="btn-log" aria-expanded="false" aria-controls="log-drawer">Log</button>
+        <button type="button" class="btn btn-sm btn-log" id="btn-log" aria-expanded="false" aria-controls="log-drawer"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 3.5h11M2.5 6.5h11M2.5 9.5h7M2.5 12.5h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Run log<span class="count" id="log-count" hidden></span></button>
       </div>
     </div>
   </div>

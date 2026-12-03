@@ -529,9 +529,12 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
                    "the space and use a longer time range.")
         log("Warning: " + warning)
 
-    stage("mapping", 0.99, "Checking the camera path…")
     pose = PoseCheck(project, db, log, cancel)
-    best = pose.run(best)
+    if opts.get("pose_check", True):
+        stage("mapping", 0.99, "Checking the camera path…")
+        best = pose.run(best)
+    else:
+        log("Pose check off: the model is kept as COLMAP made it.")
     if pose.warning:
         warning = (warning + " " if warning else "") + pose.warning
 

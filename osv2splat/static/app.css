@@ -73,6 +73,17 @@ body[data-kind="video"] .osv-only, body:not([data-kind="video"]) .video-only { d
 .btn-danger { background: var(--paper-raised); border-color: var(--red); color: var(--red-ink); }
 .btn-quiet { background: transparent; border-color: transparent; color: var(--ink-2); padding: 6px 10px; }
 .btn-sm { padding: 5px 10px; font-size: 13px; }
+.btn-log { display: inline-flex; align-items: center; gap: 7px; }
+.btn-log svg { color: var(--ink-2); flex-shrink: 0; }
+.btn-log .count {
+  min-width: 18px; padding: 1px 5px; border-radius: 9px;
+  background: var(--ink); color: var(--paper-raised);
+  font-size: 11px; font-weight: 700; line-height: 15px; text-align: center; font-variant-numeric: tabular-nums;
+}
+.btn-log[data-alert=error] { border-color: var(--red); color: var(--red-ink); }
+.btn-log[data-alert=error] svg { color: var(--red); }
+.btn-log[data-alert=error] .count { background: var(--red); color: #fff; }
+.btn-log[aria-expanded=true] { background: var(--paper-sunk); }
 @media (hover: hover) and (pointer: fine) {
   .btn:hover:not(:disabled) { border-color: var(--ink-3); }
   .btn-primary:hover:not(:disabled) { background: var(--red-ink); border-color: var(--red-ink); }

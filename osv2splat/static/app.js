@@ -125,6 +125,7 @@ function readOptions() {
     max_res: Number($("max-res").value) || 0,
     match_exposure: $("match-exposure").checked,
     match_lenses: $("match-lenses").checked,
+    pose_check: $("pose-check").checked,
     stages,
   };
 }
@@ -151,6 +152,7 @@ function applyOptions(o) {
   if (o.colmap_device) $("colmap-device").value = o.colmap_device;
   if (o.max_res != null) $("max-res").value = String(o.max_res);
   if (o.match_lenses != null) $("match-lenses").checked = o.match_lenses;
+  if (o.pose_check != null) $("pose-check").checked = o.pose_check;
   if (o.stages) document.querySelectorAll("input[name=stage]").forEach((c) => { c.checked = o.stages.includes(c.value); });
 }
 
@@ -849,23 +851,39 @@ function renderJob(s) {
   }
   updateRunButton();
 }
-function appendLog(lines) {
+function appendLog(lines, unread = true) {
   const pre = $("log");
   const verbose = $("log-verbose").checked;
   const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
   for (const l of lines) {
+    const error = !l.v && /error|failed|fehl/i.test(l.msg);
+    // messages that arrive while the log is closed are counted on its button
+    if (unread && !l.v && $("log-drawer").hidden) markUnread(error);
     if (l.v && !verbose) continue;
     const span = document.createElement("span");
     if (l.v) span.className = "v";
-    if (/error|failed|fehl/i.test(l.msg) && !l.v) span.className = "e";
+    if (error) span.className = "e";
     span.textContent = `${fmtTime(l.t, 0).padStart(5)}  ${l.msg}\n`;
     pre.append(span);
   }
   if (atBottom) pre.scrollTop = pre.scrollHeight;
 }
+let unreadLog = 0;
+function markUnread(error) {
+  unreadLog += 1;
+  const c = $("log-count");
+  c.hidden = false;
+  c.textContent = unreadLog > 99 ? "99+" : String(unreadLog);
+  if (error) $("btn-log").dataset.alert = "error";
+}
+function clearUnread() {
+  unreadLog = 0;
+  $("log-count").hidden = true;
+  delete $("btn-log").dataset.alert;
+}
 function rebuildLog() {
   $("log").replaceChildren();
-  appendLog(state.log);
+  appendLog(state.log, false);
 }
 function finishJob(s) {
   const res = $("result");
@@ -1051,7 +1069,7 @@ $("btn-cancel").addEventListener("click", async () => {
 function setLog(open) {
   $("log-drawer").hidden = !open;
   $("btn-log").setAttribute("aria-expanded", String(open));
-  if (open) $("log").scrollTop = $("log").scrollHeight;
+  if (open) { $("log").scrollTop = $("log").scrollHeight; clearUnread(); }
 }
 $("btn-log").addEventListener("click", () => setLog($("log-drawer").hidden));
 $("btn-close-log").addEventListener("click", () => { setLog(false); $("btn-log").focus(); });
@@ -1240,6 +1258,10 @@ const HELP = [
   ["#colmap-device", "Compute on", [
     "<b>GPU if usable</b> uses an NVIDIA card with the COLMAP CUDA build when the build supports the card, and falls back to the CPU automatically otherwise.",
     "<b>CPU only</b> skips the GPU from the start. On the CPU, COLMAP uses at most 4096 features per image, about 5x faster for the same result."]],
+  ["#pose-check", "Check the camera path", [
+    "After COLMAP, follows the camera from frame to frame and looks for frames that jump off the path.",
+    "A single frame off the path is placed again on its own; if it is still off, it is removed. When the path breaks into two parts, the smaller part is removed. Removed frames move to <b>images_removed</b>, with the reason in <b>removed_frames.txt</b>, and come back on the next COLMAP run.",
+    "Untick it to keep the model exactly as COLMAP made it. <i>Beta.</i>"]],
   ["#trainer", "Trainer", [
     "The program that trains the Gaussian splat from the COLMAP project.",
     "<b>Brush</b> runs on any GPU (Metal on macOS) and shows the splat while it trains. <b>LichtFeld Studio</b> needs an NVIDIA GPU."]],

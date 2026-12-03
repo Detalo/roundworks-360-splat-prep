@@ -108,7 +108,7 @@ COLMAP may *refine* the rig (mainly the few-centimetre gap between the lenses, w
 
 ## Pose check
 
-*Beta (1.1.0-beta.1).* After solving, the tool follows the camera path in recording order (one position per frame, the rig's views move together) and looks at the speed between neighbouring frames, per second of video, so uneven frame spacing does not count. A step at least 3× faster than the steps both before and after it is a **jump**. Standing still or speeding up does not count: a change of pace is matched on one side.
+*Beta (1.1.0-beta.1).* On by default; untick **COLMAP → Check the camera path** (command line: `--no-pose-check`) to keep the model exactly as COLMAP made it. After solving, the tool follows the camera path in recording order (one position per frame, the rig's views move together) and looks at the speed between neighbouring frames, per second of video, so uneven frame spacing does not count. A step at least 3× faster than the steps both before and after it is a **jump**. Standing still or speeding up does not count: a change of pace is matched on one side.
 
 - **One frame off the path**, out and back again: the frame is taken out of the model (`colmap image_deleter`) and placed again on its own against the fixed rest of the model (`colmap image_registrator`, about a second). This is a different method than the mapper's, so it can land elsewhere. If it is still off the path, or cannot be placed, it is removed.
 - **A break**, after which the path goes on normally: the model consists of two parts that do not fit together. Placing one frame again does not help there, so the smaller part is removed, as long as it is at most a third of the frames. Beyond that the result only warns.

@@ -12,6 +12,9 @@ Test version on the `beta/pose-check` branch. Feedback welcome in Discussions or
   (up to a third of the frames; beyond that only a warning). Removed images and masks move to
   `images_removed/`, with the reason for each frame in `removed_frames.txt`; running COLMAP again
   puts them back first.
+- The check can be switched off: **COLMAP → Check the camera path**, or `--no-pose-check`.
+- The **Run log** button stands out more and counts new messages while the log is closed;
+  it turns red when one of them is an error.
 - Existing projects can be checked from the command line: `python -m osv2splat.posecheck PROJECT`
   (`--dry-run` only reports).
 

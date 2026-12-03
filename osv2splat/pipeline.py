@@ -189,6 +189,8 @@ def check_options(opts, duration=None, video_fps=None):
     for k, allowed in CHOICES.items():
         if o.get(k) not in (None, "") and o[k] not in allowed:
             raise ValueError(f"{k}: unknown choice {o[k]!r}.")
+    if not isinstance(o.get("pose_check", True), bool):
+        raise ValueError("pose_check: must be true or false.")
     stages = o.get("stages", [])
     if not isinstance(stages, list) or not set(stages) <= {k for k, _ in STAGES}:
         raise ValueError("Unknown stage.")
