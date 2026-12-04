@@ -74,7 +74,7 @@ p { margin: 0; }
 }
 
 /* Skeleton under every picture until it has loaded */
-.shot { position: relative; background: var(--surface-2); overflow: hidden; }
+.shot { position: relative; background: var(--surface-2); overflow: hidden; overflow: clip; } /* clip: focusing a view button must not scroll the crop */
 .shot::before { content: ""; position: absolute; inset: 0; /* taste-skill-ignore: skeleton shimmer, gone once the picture loads */ background: linear-gradient(90deg, transparent, rgba(255,255,255,0.35), transparent); transform: translateX(-100%); animation: skeleton 1.4s ease-in-out infinite; }
 .shot.is-loaded::before { display: none; }
 .shot img { position: relative; }
