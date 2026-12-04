@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roundworks: masked frames and COLMAP poses from 360° video</title>
+<meta name="description" content="Masked frames and COLMAP poses from 360° video, ready for Brush and LichtFeld Studio">
+<link rel="canonical" href="https://detalo.github.io/roundworks-360-splat-prep/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Roundworks: masked frames and COLMAP poses from 360° video">
+<meta property="og:description" content="Masked frames and COLMAP poses from 360° video, ready for Brush and LichtFeld Studio">
+<meta property="og:url" content="https://detalo.github.io/roundworks-360-splat-prep/">
+<meta property="og:image" content="https://detalo.github.io/roundworks-360-splat-prep/images/mask.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+  :root { color-scheme: light dark; --fg:#1d1d1f; --muted:#5b5b60; --bg:#fbfbf9; --line:#e2e2de; --code:#f0f0ec; --link:#0b5cad; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#ececea; --muted:#a2a2a6; --bg:#141415; --line:#2c2c2e; --code:#1f1f21; --link:#7ab4f5; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main { max-width:780px; margin:0 auto; padding:56px 22px 80px; }
+  h1 { font-size:2.6rem; line-height:1.1; letter-spacing:-0.02em; margin:0 0 12px; }
+  h2 { font-size:1.45rem; margin:48px 0 12px; padding-top:20px; border-top:1px solid var(--line); }
+  h3 { font-size:1.1rem; margin:28px 0 8px; }
+  a { color:var(--link); text-decoration-thickness:1px; text-underline-offset:3px; transition:color .15s ease, text-decoration-color .15s ease; }
+  a:hover { text-decoration-color:transparent; }
+  img { max-width:100%; height:auto; border-radius:10px; border:1px solid var(--line); transition:transform .2s ease; }
+  a:hover img { transform:translateY(-2px); }
+  code { font:0.9em ui-monospace,Consolas,monospace; background:var(--code); padding:2px 5px; border-radius:5px; }
+  pre { background:var(--code); padding:14px 16px; border-radius:8px; overflow-x:auto; }
+  pre code { padding:0; background:none; }
+  table { border-collapse:collapse; width:100%; font-size:0.95rem; display:block; overflow-x:auto; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); }
+  footer { color:var(--muted); font-size:0.9rem; margin-top:56px; }
+  @media (prefers-reduced-motion: reduce) { * { transition:none !important; } }
+</style>
+</head>
+<body>
+<main>
+<h1 id="roundworks">Roundworks</h1>
+<p><strong>Masked frames and COLMAP poses from 360° video, ready for Brush and LichtFeld Studio.</strong></p>
+<p>Roundworks does the groundwork for a Gaussian splat. You open a DJI Osmo 360 recording (<code>.OSV</code>), paint over yourself, and get a project folder that <a href="https://github.com/ArthurBrussee/brush">Brush</a> or <a href="https://github.com/MrNeRF/LichtFeld-Studio">LichtFeld Studio</a> can train a splat from. It runs locally in your browser on macOS and Windows.</p>
+<p><a target="_blank" rel="noopener noreferrer" href="images/mask.jpg"><img src="images/mask.jpg" alt="Roundworks with an Osmo 360 recording open: both fisheye lenses side by side, the ten camera views outlined, and everything below the horizon masked" style="max-width: 100%;"></a></p>
+<p>Built for 360° footage. Ordinary videos from a phone or action cam work too.</p>
+<h2 id="why-not-just-export-a-360-panorama">Why not just export a 360° panorama?</h2>
+<p>The usual route is: stitch the video into an equirectangular panorama, cut it into cube faces, and hand those to COLMAP. Every step of that costs something:</p>
+<ul>
+<li>
+<strong>Stitching</strong> blends two lenses that sit a few centimetres apart. Close to the camera that leaves seams and ghosting, and COLMAP is told the panorama came from a single point, which it didn't.</li>
+<li>
+<strong>The panorama</strong> is a resampled image: detail gets stretched near the poles and softened everywhere else before COLMAP ever sees it.</li>
+<li>
+<strong>Your exposure changes</strong> during a walk, so the same wall comes out brighter or darker from frame to frame.</li>
+</ul>
+<p>Roundworks skips the panorama. It reads both fisheye images straight from the <code>.OSV</code>, uses the <strong>factory lens calibration DJI stores in the file</strong>, and turns each lens directly into undistorted pinhole views. COLMAP gets them as a <strong>camera rig</strong> (every view of a moment moves together), matches only views that look in similar directions, and the frames are evened out using the <strong>ISO and shutter recorded in the file</strong>. You paint one mask for the whole recording instead of masking every image.</p>
+<h2 id="how-it-works">How it works</h2>
+<ol>
+<li>
+<strong>Open</strong> an <code>.OSV</code> file. The lens calibration stored in the file is used, so nothing has to be stitched or calibrated.</li>
+<li>
+<strong>Mask</strong> yourself and anything else that moves with the camera. One mask applies to every frame.</li>
+<li>
+<strong>Frames:</strong> sharp frames are picked and turned into undistorted pinhole views.</li>
+<li>
+<strong>COLMAP</strong> works out where the camera was for every frame.</li>
+<li>
+<strong>Train</strong> in Brush or LichtFeld Studio. Roundworks can start them for you.</li>
+</ol>
+<p><a target="_blank" rel="noopener noreferrer" href="images/result.jpg"><img src="images/result.jpg" alt="After a run: 300 images from 30 frames, all placed by COLMAP, with buttons to open the project folder or start training" style="max-width: 100%;"></a></p>
+<h2 id="installation">Installation</h2>
+<p><strong>macOS:</strong> paste this into Terminal. It downloads the latest release, checks it, puts it in <code>~/Roundworks</code> and starts it:</p>
+<div class="highlight highlight-source-shell"><pre>/bin/bash -c <span class="pl-s"><span class="pl-pds">"</span><span class="pl-s"><span class="pl-pds">$(</span>curl -fsSL https://raw.githubusercontent.com/Detalo/roundworks-360-splat-prep/main/scripts/install-mac.sh<span class="pl-pds">)</span></span><span class="pl-pds">"</span></span></pre></div>
+<p>Or download <code>roundworks-&lt;version&gt;.zip</code> from the <a href="https://github.com/Detalo/roundworks-360-splat-prep/releases/latest">latest release</a> (under <strong>Assets</strong>), unzip it and double-click <code>Start Roundworks.command</code>. macOS then says it could not check the file for malware, because the script is not notarised by Apple: open <strong>System Settings → Privacy &amp; Security</strong>, scroll down and click <strong>Open Anyway</strong> (only needed once).</p>
+<p><strong>Windows:</strong> download the zip from the <a href="https://github.com/Detalo/roundworks-360-splat-prep/releases/latest">latest release</a>, unzip it and double-click <code>Start Roundworks.bat</code>.</p>
+<p>The first start installs everything that is missing (Python, FFmpeg, COLMAP, Brush) and opens the app at <code>http://127.0.0.1:8790/</code>. Step-by-step guide: <a href="https://github.com/Detalo/roundworks-360-splat-prep/blob/main/INSTALLATION.md">INSTALLATION.md</a>.</p>
+<p><strong>Updates:</strong> download the newer <code>roundworks-&lt;version&gt;.zip</code>, click the version number at the bottom right of the app and choose the zip. Roundworks installs it and restarts; settings, projects and the installed programs are kept. (Also possible: run the Terminal command again on macOS, or unzip the release over the old folder.)</p>
+<h2 id="tips">Tips</h2>
+<ul>
+<li>
+<strong>1–2 frames per second</strong> is plenty at walking speed.</li>
+<li>
+<strong>Film with the normal colour profile</strong>, not D-Log M, and choose <em>Colour profile → Normal colours</em>.</li>
+<li>Walk through the space while filming: positions and depth need movement.</li>
+<li>Every setting has a small <strong>i</strong> next to it that explains what it does.</li>
+</ul>
+<h2 id="what-you-get">What you get</h2>
+<p>A project folder with the images (<code>images/</code>), the masks (<code>masks/</code>) and the COLMAP model (<code>sparse/0/</code>). Open it in Brush or LichtFeld Studio, or let Roundworks start the training.</p>
+<p><a target="_blank" rel="noopener noreferrer" href="images/views.jpg"><img src="images/views.jpg" alt="Four undistorted views from one frame (up, front, right, down); the masked area, where the person filming would be, is shown in dark red" style="max-width: 100%;"></a></p>
+<h2 id="limitations">Limitations</h2>
+<ul>
+<li>
+<strong>Cameras:</strong> DJI Osmo 360 <code>.OSV</code> files. Other 360° cameras (Insta360 <code>.insv</code>, GoPro Max) are not supported; ordinary single-lens videos work, but COLMAP has to estimate their lens, which is less exact.</li>
+<li>
+<strong>Systems:</strong> macOS on Apple silicon and Windows. Intel Macs are untested, Windows less tested than macOS. Linux is not supported yet.</li>
+<li>
+<strong>Speed:</strong> on a Mac, COLMAP runs on the CPU only. 30 frames × 10 views take about 3–5 minutes on an M1; long recordings take much longer. On Windows, COLMAP uses an NVIDIA GPU of the Turing generation or newer (GTX 16, RTX 20 and later); older cards fall back to the CPU.</li>
+<li>
+<strong>Training on a Mac:</strong> Brush only; LichtFeld Studio needs an NVIDIA GPU.</li>
+<li>
+<strong>Movement:</strong> standing still or turning on the spot gives COLMAP no depth. Walk through the space.</li>
+</ul>
+<p>Something not working? <a href="https://github.com/Detalo/roundworks-360-splat-prep/issues/new/choose">Open an issue</a> with the log from the app. Questions and results are welcome in <a href="https://github.com/Detalo/roundworks-360-splat-prep/discussions">Discussions</a>.</p>
+<hr>
+<p>How it works in detail (GPU use, camera rig, colour and brightness correction, lens model, command line): <a href="https://github.com/Detalo/roundworks-360-splat-prep/blob/main/docs/DETAILS.md">docs/DETAILS.md</a>.</p>
+<h2 id="licence">Licence</h2>
+<p><a href="https://github.com/Detalo/roundworks-360-splat-prep/blob/main/LICENSE">MIT</a>. Roundworks ships none of the programs it uses. They are downloaded from their official sources on your computer (or installed by you) and keep their own licences:</p>
+<table>
+<thead>
+<tr>
+<th>Software</th>
+<th>Used for</th>
+<th>Licence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>
+<a href="https://ffmpeg.org" rel="nofollow">FFmpeg</a> (<a href="https://github.com/BtbN/FFmpeg-Builds">Windows builds by BtbN</a>)</td>
+<td>decoding the video</td>
+<td>GPL</td>
+</tr>
+<tr>
+<td><a href="https://colmap.github.io" rel="nofollow">COLMAP</a></td>
+<td>camera poses</td>
+<td>BSD</td>
+</tr>
+<tr>
+<td><a href="https://github.com/ArthurBrussee/brush">Brush</a></td>
+<td>training</td>
+<td>Apache-2.0</td>
+</tr>
+<tr>
+<td>
+<a href="https://github.com/MrNeRF/LichtFeld-Studio">LichtFeld Studio</a> (optional)</td>
+<td>training</td>
+<td>GPL-3.0</td>
+</tr>
+<tr>
+<td>
+<a href="https://numpy.org" rel="nofollow">NumPy</a>, <a href="https://opencv.org" rel="nofollow">OpenCV</a> (via pip)</td>
+<td>image processing</td>
+<td>BSD / Apache-2.0</td>
+</tr>
+<tr>
+<td>DJI <em>Osmo 360 D-Log M to Rec.709</em> LUT</td>
+<td>colour conversion</td>
+<td>DJI's terms, downloaded from DJI</td>
+</tr>
+</tbody>
+</table>
+<p>Roundworks is an independent project, not affiliated with or endorsed by DJI. DJI and Osmo are trademarks of SZ DJI Technology Co., Ltd.</p>
+
+<footer><a href="https://github.com/Detalo/roundworks-360-splat-prep">Source on GitHub</a></footer>
+</main>
+</body>
+</html>
