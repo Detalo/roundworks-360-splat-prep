@@ -106,11 +106,11 @@ p { margin: 0; }
 .lens-ui .preview { position: relative; padding: 16px; border-right: 1px solid #d4d4d4; } /* taste-skill-ignore */
 .lens-ui .preview .frame { position: relative; aspect-ratio: 1395 / 728; background: #cfcfcf; overflow: hidden; overflow: clip; }
 .lens-ui .preview img { position: absolute; width: 137.6%; max-width: none; left: -2.15%; top: -26.1%; }
-.lens-ui .view { position: absolute; transform: translate(-50%, -50%); min-width: 52px; min-height: 34px; padding: 4px 8px; background: rgba(20,20,20,0.55); border: 2px solid transparent; color: #fff; font: 700 13px/1 var(--ui); cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease, transform 160ms var(--ease-out); }
+.lens-ui .view { position: absolute; transform: translate(-50%, -50%); min-width: 52px; min-height: 34px; padding: 6px 10px; background: rgba(20,20,20,0.55); border: 2px solid transparent; color: #fff; font: 700 13px/1 var(--ui); cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease, transform 160ms var(--ease-out); }
 .lens-ui .view[aria-pressed="true"] { background: #d3302b; border-color: #fff; }
 .lens-ui .view:active { transform: translate(-50%, -50%) scale(0.95); }
 .lens-ui .side { padding: 18px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
-.lens-ui .side h3 { font: 600 15px/1.2 var(--ui); }
+.lens-ui .side .ttl { font: 600 15px/1.2 var(--ui); }
 .lens-ui .side .out { position: relative; aspect-ratio: 1; background-image: url(images/views.jpg); background-size: 408.5% auto; background-repeat: no-repeat; background-color: #cfcfcf; transition: filter 200ms ease, opacity 200ms ease; }
 .lens-ui .side .out.swap { filter: blur(2px); opacity: 0.7; }
 .lens-ui .side .cap { color: #57575c; line-height: 1.4; }
@@ -224,7 +224,7 @@ code { font: inherit; font-weight: 600; }
 .dialog p + p { margin-top: 10px; }
 .dialog .cmd { display: flex; align-items: stretch; margin: 12px 0 16px; border: 1px solid #c9c9c9; border-radius: 4px; background: #fff; } /* taste-skill-ignore: app field */
 .dialog code { flex: 1; min-width: 0; display: block; padding: 12px; font: 12.5px/1.5 var(--code); color: #1d1d1f; white-space: nowrap; overflow-x: auto; }
-.dialog .copy { flex: none; min-width: 72px; border: 0; border-left: 1px solid #c9c9c9; /* taste-skill-ignore */ background: #f2f2f2; font: 600 13px/1 var(--ui); color: #1d1d1f; cursor: pointer; transition: background-color 160ms ease, transform 160ms var(--ease-out); }
+.dialog .copy { flex: none; min-width: 72px; padding: 0 14px; border: 0; border-left: 1px solid #c9c9c9; /* taste-skill-ignore */ background: #f2f2f2; font: 600 13px/1 var(--ui); color: #1d1d1f; cursor: pointer; transition: background-color 160ms ease, transform 160ms var(--ease-out); }
 .dialog .copy:active { transform: scale(0.96); }
 .dialog .primary { display: flex; justify-content: center; align-items: center; min-height: 48px; margin-top: 18px; background: #d3302b; color: #fff; font: 600 15px/1 var(--ui); text-decoration: none; border-radius: 4px; transition: background-color 160ms ease, transform 160ms var(--ease-out); }
 .dialog .primary:active { transform: scale(0.97); }
@@ -302,8 +302,8 @@ code { font: inherit; font-weight: 600; }
   .lens-ui .preview { border-right: 0; padding: 10px; }
   .lens-ui .bar span { display: none; }
   .lens-ui .side { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: start; gap: 6px 14px; }
-  .lens-ui .side h3 { grid-column: 1 / -1; }
-  .lens-ui .view { min-width: 44px; min-height: 30px; padding: 3px 5px; font-size: 12px; }
+  .lens-ui .side .ttl { grid-column: 1 / -1; }
+  .lens-ui .view { min-width: 44px; min-height: 30px; padding: 5px 8px; font-size: 12px; }
   .why-col { margin-left: 0; }
   .cells { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .cell, .cell.flip { min-height: 0; flex-direction: column; }
@@ -364,7 +364,7 @@ code { font: inherit; font-weight: 600; }
         </div>
       </div>
       <div class="side">
-        <h3>Straightened view</h3>
+        <p class="ttl">Straightened view</p>
         <div class="out" role="img" aria-live="polite" aria-label="Undistorted front view" style="background-position: 33.4% 0"></div>
         <p class="cap"><b id="view-name">L0 C</b>, <span id="view-dir">front</span>. Pick a view on the lens: each one becomes an undistorted pinhole image for COLMAP. The dark red part is the mask.</p>
       </div>
