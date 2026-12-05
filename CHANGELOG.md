@@ -2,6 +2,24 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.2.0-beta.2 – pre-release
+
+Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.1.
+
+- **Time estimate before Run.** Under **Run these stages** the app now shows how long Frames and
+  COLMAP will take with the current settings, e.g. *Frames under a minute, COLMAP 22–46 min*. It
+  counts what the run will do (video frames to decode, images, image pairs to match) and uses
+  built-in speeds for CPU and GPU. After every finished run it learns how fast this computer
+  really is, step by step, and the estimate gets closer. Mapping is shown as a wider range,
+  because it sometimes has to run twice.
+- **Run timings.** After a run, the new **Timings** button shows how long each step took
+  (Frames, Features, Matching, Mapping, Pose check) with the amounts it worked on and the
+  computer's hardware (CPU, RAM, GPU, driver). **Copy** puts it on the clipboard to compare
+  computers; the same text is saved as `timings.txt` in the project folder.
+- **Matching menu shows the cost.** *Every pair* now says how much longer it takes than *Video
+  pairs* for the current settings (e.g. ~36× for 1,090 images), with the pair counts below it.
+  The gap grows with the square of the image count.
+
 ## 1.2.0-beta.1 – pre-release
 
 Beta for testing, from the `beta/motion-frames` branch. The normal download stays on 1.1.0 until

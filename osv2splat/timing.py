@@ -1,0 +1,343 @@
+"""How long the steps of a run take: measuring, learning and estimating.
+
+- a run records each step's seconds and the amounts it worked on (frames, images, pairs)
+- an estimate = built-in rate per amount × this computer's learned factor (median of its last runs)
+- runs are kept in ~/.osv2splat/timings.jsonl; each project gets colmap/timings.json and a text
+  summary to pass on, with the computer's hardware
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import re
+import subprocess
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from .tools import CONFIG_DIR, IS_MAC, IS_WIN, utf8
+
+HISTORY = CONFIG_DIR / "timings.jsonl"
+LEARN_FROM = 5          # last runs per step whose factor counts
+MAP_EXPONENT = 1.3      # mapping grows faster than the image count
+
+# Built-in rates, seconds per unit. "cpu" rates were measured on an M1 MacBook Air (8 cores);
+# "gpu" rates are first guesses for a mid-range NVIDIA card until a run there teaches better ones.
+# Units: decode = per decoded video frame and megapixel; write/features = per output image and
+# megapixel; matching = per image pair; mapping = per image^MAP_EXPONENT; posecheck = per image.
+RATES = {
+    "decode": {"keyframes": {"cpu": 0.0046, "gpu": 0.0021}, "every": {"cpu": 0.0019, "gpu": 0.0008}},
+    "write": 0.0105,
+    "frames_fixed": 3.0,   # decoder test, mask and view setup
+    "features": {"cpu": 0.105, "gpu": 0.012},
+    "matching": {"cpu": 0.0225, "gpu": 0.0016},
+    "mapping": {"global": 0.105, "incremental": 0.32},
+    "posecheck": 0.085,
+    "other": 4.0,
+}
+# how far off an estimate may be, as (low, high) factors; mapping may fall back and run twice
+SPREAD = {"frames": (0.85, 1.2), "features": (0.85, 1.25), "matching": (0.8, 1.3),
+          "mapping": (0.75, 1.9), "posecheck": (0.8, 1.5), "other": (0.7, 1.5)}
+FRAME_STEPS = ("frames",)
+COLMAP_STEPS = ("features", "matching", "mapping", "posecheck", "other")
+
+
+# ---- measuring
+
+_local = threading.local()
+
+
+class Recorder:
+    """- the steps of one run, in order: name, seconds, amounts, device"""
+    def __init__(self):
+        self.steps: list[dict] = []
+        self.facts: dict = {}
+
+    def add(self, name, seconds, **units):
+        self.steps.append({"step": name, "seconds": round(float(seconds), 2), **units})
+
+
+def begin() -> Recorder:
+    """- start recording for the current thread (one run)"""
+    _local.rec = Recorder()
+    return _local.rec
+
+
+def current() -> Recorder | None:
+    return getattr(_local, "rec", None)
+
+
+@contextmanager
+def step(name, **units):
+    """- time a block; the yielded dict can take amounts learned inside the block"""
+    extra = dict(units)
+    t0 = time.perf_counter()
+    try:
+        yield extra
+    finally:
+        rec = current()
+        if rec is not None:
+            rec.add(name, time.perf_counter() - t0, **extra)
+
+
+def facts(**kv):
+    """- facts about the run that the summary shows (decoder, COLMAP device, input size, …)"""
+    rec = current()
+    if rec is not None:
+        rec.facts.update(kv)
+
+
+# ---- hardware
+
+_hw = None
+
+
+def _cmd(args, timeout=10):
+    try:
+        r = subprocess.run(args, capture_output=True, timeout=timeout, **utf8())
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _ram_gb():
+    try:
+        if IS_MAC:
+            return round(int(_cmd(["sysctl", "-n", "hw.memsize"])) / 2**30)
+        if IS_WIN:
+            import ctypes
+
+            class MS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("sullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            m = MS()
+            m.dwLength = ctypes.sizeof(MS)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+            return round(m.ullTotalPhys / 2**30)
+        with open("/proc/meminfo") as f:
+            return round(int(f.readline().split()[1]) / 2**20)
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _cpu_name():
+    if IS_MAC:
+        return _cmd(["sysctl", "-n", "machdep.cpu.brand_string"]) or platform.processor()
+    if IS_WIN:
+        out = _cmd(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Processor).Name"], 20)
+        return out.splitlines()[0].strip() if out else (os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor())
+    try:
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor()
+
+
+def _gpu():
+    from .gpu import _smi, nvidia_info
+    nv = nvidia_info()
+    if nv:
+        mem = ""
+        smi = _smi()
+        if smi:
+            out = _cmd([smi, "--query-gpu=memory.total", "--format=csv,noheader"])
+            mem = out.splitlines()[0].strip() if out else ""
+        return {"name": nv["name"], "memory": mem, "driver": nv.get("driver"), "compute": nv.get("cc")}
+    if IS_MAC:
+        out = _cmd(["system_profiler", "SPDisplaysDataType"], 20)
+        name = re.search(r"Chipset Model:\s*(.+)", out)
+        cores = re.search(r"Total Number of Cores:\s*(\d+)", out)
+        if name:
+            return {"name": name.group(1).strip() + (f" ({cores.group(1)}-core GPU)" if cores else "")}
+    return {}
+
+
+def hardware() -> dict:
+    """- this computer, for the summary and to keep learned factors apart per computer (cached)"""
+    global _hw
+    if _hw is None:
+        os_name = f"macOS {platform.mac_ver()[0]}" if IS_MAC else f"{platform.system()} {platform.release()}"
+        hw = {"os": os_name, "cpu": _cpu_name(), "threads": os.cpu_count(), "ram_gb": _ram_gb(), "gpu": _gpu()}
+        key = "|".join([hw["os"].split()[0], hw["cpu"] or "", str(hw["threads"]), hw["gpu"].get("name", "")])
+        hw["id"] = hashlib.sha1(key.encode()).hexdigest()[:10]
+        _hw = hw
+    return _hw
+
+
+# ---- estimating
+
+def _kind(dev):
+    """- 'cpu' or 'gpu' from a decoder name (videotoolbox, cuda, …) or a COLMAP device"""
+    return "cpu" if dev in ("cpu", "0", None, False, "") else "gpu"
+
+
+def built_in(name, u) -> float:
+    """- seconds the built-in rates give for one step with amounts u"""
+    if name == "frames":
+        dec = RATES["decode"]["keyframes" if u.get("mode") == "keyframes" else "every"][_kind(u.get("decoder"))]
+        return RATES["frames_fixed"] + u["decoded"] * u["in_mp"] * dec + u["images"] * u["out_mp"] * RATES["write"]
+    if name == "features":
+        return u["images"] * u["out_mp"] * RATES["features"][_kind(u.get("device"))]
+    if name == "matching":
+        return u["pairs"] * RATES["matching"][_kind(u.get("device"))]
+    if name == "mapping":
+        return RATES["mapping"].get(u.get("mapper"), RATES["mapping"]["global"]) * u["images"] ** MAP_EXPONENT
+    if name == "posecheck":
+        return u["images"] * RATES["posecheck"]
+    if name == "other":
+        return RATES["other"]
+    return 0.0
+
+
+def _history():
+    try:
+        lines = HISTORY.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines[-500:]:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def learned() -> dict:
+    """- per step and device kind: this computer's actual/built-in factor and how many runs taught it"""
+    me = hardware()["id"]
+    ratios: dict[tuple, list] = {}
+    for run in _history():
+        if run.get("machine") != me:
+            continue
+        for s in run.get("steps", []):
+            pred = s.get("built_in")
+            if pred and pred > 0.5 and s.get("seconds"):
+                key = (s["step"], _kind(s.get("device") or s.get("decoder")))
+                ratios.setdefault(key, []).append(s["seconds"] / pred)
+    out = {}
+    for key, r in ratios.items():
+        last = sorted(r[-LEARN_FROM:])
+        out[key] = {"factor": last[len(last) // 2], "runs": len(r)}
+    return out
+
+
+def estimate(u: dict) -> dict:
+    """- seconds (low, high) for Frames and COLMAP from the planned amounts and options
+    u: stages, frames, images, decoded, mode, decoder, in_mp, out_mp, pairs, device, mapper, pose_check"""
+    learn = learned()
+    out, taught = {}, True
+    plan = []
+    if "extract" in u["stages"]:
+        plan.append(("frames", "frames", {**u, "device": u.get("decoder")}))
+    if "colmap" in u["stages"]:
+        plan += [("colmap", "features", u), ("colmap", "matching", u), ("colmap", "mapping", u)]
+        if u.get("pose_check", True):
+            plan.append(("colmap", "posecheck", u))
+        plan.append(("colmap", "other", u))
+    for stage, name, uu in plan:
+        sec = built_in(name, uu)
+        lk = learn.get((name, _kind(uu.get("device"))))
+        if lk:
+            sec *= lk["factor"]
+        elif name != "other":
+            taught = False
+        lo, hi = SPREAD[name]
+        a, b = out.get(stage, (0.0, 0.0))
+        out[stage] = (a + sec * lo, b + sec * hi)
+    return {"frames": out.get("frames"), "colmap": out.get("colmap"), "learned": taught}
+
+
+# ---- saving and the summary
+
+def save(project: Path, rec: Recorder, version: str, opts: dict, ok: bool) -> dict:
+    """- keep the run for learning and write the project's timings.json + timings.txt"""
+    hw = hardware()
+    for s in rec.steps:
+        try:
+            s["built_in"] = round(built_in(s["step"], s), 2)
+        except (KeyError, TypeError):
+            s["built_in"] = None
+    run = {"when": time.strftime("%Y-%m-%d %H:%M"), "version": version, "machine": hw["id"], "ok": ok,
+           "hardware": hw, "facts": rec.facts, "steps": rec.steps,
+           "options": {k: opts.get(k) for k in ("frame_source", "fps", "preset", "lenses", "size",
+                                                 "matcher", "mapper", "colmap_device", "pose_check")}}
+    if ok and rec.steps:
+        try:
+            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+            with open(HISTORY, "a", encoding="utf-8") as f:
+                f.write(json.dumps(run) + "\n")
+        except OSError:
+            pass
+    run["text"] = summary(run)
+    try:
+        (project / "colmap").mkdir(parents=True, exist_ok=True)
+        (project / "colmap" / "timings.json").write_text(json.dumps(run, indent=1))
+        (project / "timings.txt").write_text(run["text"] + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return run
+
+
+def clock(sec):
+    sec = int(round(sec))
+    return f"{sec // 3600}:{sec // 60 % 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60}:{sec % 60:02d}"
+
+
+LABELS = {"frames": "Frames", "features": "Features", "matching": "Matching", "loop": "Loop search",
+          "mapping": "Mapping", "posecheck": "Pose check", "other": "Other COLMAP", "train": "Training start"}
+
+
+def _amount(s):
+    st = s["step"]
+    n = lambda v: f"{int(v):,}"  # noqa: E731
+    if st == "frames":
+        return (f"{n(s['decoded'])} decoded ({s.get('mode', '?')}, {s.get('decoder', '?')}), "
+                f"{n(s['images'])} images written")
+    if st == "features":
+        return f"{n(s['images'])} images at {s.get('size', '?')} px, {s.get('device', '?')}"
+    if st == "matching":
+        return f"{n(s['pairs'])} pairs ({s.get('matcher', '?')}), {s.get('device', '?')}"
+    if st == "mapping":
+        att = s.get("attempts", 1)
+        return f"{n(s['images'])} images, {s.get('mapper', '?')}" + (f", {att} attempts" if att > 1 else "")
+    if st == "posecheck":
+        return f"{n(s['images'])} images"
+    return ""
+
+
+def summary(run) -> str:
+    """- plain text to copy and pass on: computer, input, every step with its time"""
+    hw, fa = run["hardware"], run["facts"]
+    gpu = hw.get("gpu") or {}
+    g = gpu.get("name", "no GPU found")
+    if gpu.get("memory"):
+        g += f", {gpu['memory']}"
+    if gpu.get("driver"):
+        g += f", driver {gpu['driver']}"
+    lines = [f"Roundworks {run['version']} – run timings ({run['when']}){'' if run['ok'] else ' – run did not finish'}",
+             f"Computer: {hw['os']} · {hw['cpu']} ({hw['threads']} threads) · "
+             f"{hw['ram_gb'] or '?'} GB RAM · {g}"]
+    if fa.get("colmap"):
+        lines.append(f"COLMAP: {fa['colmap']}")
+    if fa.get("input"):
+        lines.append(f"Input: {fa['input']}")
+    o = run["options"]
+    lines.append("Settings: " + ", ".join(f"{k}={v}" for k, v in o.items() if v not in (None, "")))
+    lines.append("")
+    w = max([len(LABELS.get(s["step"], s["step"])) for s in run["steps"]] + [5])
+    total = 0.0
+    for s in run["steps"]:
+        total += s["seconds"]
+        lines.append(f"{LABELS.get(s['step'], s['step']):<{w}}  {clock(s['seconds']):>7}  {_amount(s)}")
+    lines.append(f"{'Total':<{w}}  {clock(total):>7}")
+    return "\n".join(lines)

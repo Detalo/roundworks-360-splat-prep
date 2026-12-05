@@ -365,7 +365,7 @@ async function refreshPlan() {
   try {
     state.plan = await api("/api/plan", {
       path: state.info.path, preset: o.preset, lenses: o.lenses, fps: o.fps, start: o.start, end: o.end,
-      frame_source: o.frame_source,
+      frame_source: o.frame_source, candidates: o.candidates,
       min_keep: o.min_keep, mask: maskDataURL(),
     });
   } catch (e) {
@@ -684,6 +684,61 @@ function updateStrip() {
   $("d-masked").textContent = p ? `${Math.round(maskFraction() * 100)} %` : "–";
   $("d-images").textContent = p ? nf.format(p.images) : "–";
 }
+// matching time grows with the number of image pairs; the plan counts them for each option
+function timesSlower(pairs) {
+  const r = pairs.exhaustive / Math.max(1, pairs.sequential);
+  if (r < 1.5) return "about as long";
+  return `~${nf.format(r >= 100 ? Math.round(r / 10) * 10 : Math.round(r))}× as long`;
+}
+function updateMatcherEstimate() {
+  const pairs = state.plan && state.plan.pairs;
+  const sel = $("matcher");
+  const every = sel.querySelector('option[value="exhaustive"]');
+  const mn = $("matcher-note");
+  if (!pairs || !pairs.sequential) {
+    every.textContent = "Every pair (much slower)";
+    mn.textContent = "";
+    return;
+  }
+  every.textContent = `Every pair (${timesSlower(pairs)})`;
+  mn.innerHTML = sel.value === "exhaustive"
+    ? `Every pair compares <b>${nf.format(pairs.exhaustive)}</b> image pairs instead of ${nf.format(pairs.sequential)}: `
+      + `matching takes ${timesSlower(pairs)} as Video pairs. The gap grows with the square of the image count.`
+    : "";
+}
+// time estimate for Frames and COLMAP: built-in rates, refined by this computer's finished runs
+let estimateTimer;
+function scheduleEstimate() {
+  clearTimeout(estimateTimer);
+  estimateTimer = setTimeout(refreshEstimate, 250);
+}
+function fmtSpan([lo, hi]) {
+  if (hi < 60) return "under a minute";
+  const a = fmtDuration(Math.max(lo, 60)), b = fmtDuration(hi);
+  if (a === b) return `~${a}`;
+  // "4–7 min" rather than "4 min–7 min" when both ends are minutes
+  return a.endsWith(" min") && b.endsWith(" min") && !a.includes(" h") && !b.includes(" h")
+    ? `${a.slice(0, -4)}–${b}` : `${a} – ${b}`;
+}
+async function refreshEstimate() {
+  const tn = $("time-note");
+  const o = readOptions();
+  const p = state.plan;
+  if (!p || !p.pairs || !o.stages.some((k) => k === "extract" || k === "colmap")) { tn.textContent = ""; return; }
+  try {
+    const e = await api("/api/estimate", {
+      options: o, decoder: state.info && state.info.decoder,
+      plan: { frames: p.frames, images: p.images, decoded: p.decoded, in_mp: p.in_mp, frame_mode: p.frame_mode, pairs: p.pairs },
+    });
+    const parts = [];
+    if (e.frames) parts.push(`Frames ${fmtSpan(e.frames)}`);
+    if (e.colmap) parts.push(`COLMAP ${fmtSpan(e.colmap)}`);
+    tn.innerHTML = parts.length
+      ? `Estimated time: <b class="nb">${parts.join('</b>, <b class="nb">')}</b>.`
+        + (e.learned ? "" : " Rough until a run on this computer has finished; it learns from every run.")
+      : "";
+  } catch (err) { tn.textContent = ""; }
+}
 function toolInfo(key) { return state.status && state.status.tools[key]; }
 function updateNotes() {
   const preset = segValue("preset");
@@ -696,6 +751,9 @@ function updateNotes() {
   else if (c) {
     cn.textContent = c.gpu_note || "";
   }
+
+  updateMatcherEstimate();
+  scheduleEstimate();
 
   const cn2 = $("colour-note");
   const col = $("colour").value;
@@ -764,11 +822,12 @@ async function refreshProject() {
   const p = $("project").value.trim();
   const out = $("project-state");
   state.project = null;
-  if (!p) { out.textContent = ""; setReport(null); updateNotes(); return; }
+  if (!p) { out.textContent = ""; setReport(null); setTimings(null); updateNotes(); return; }
   try {
     const s = await api("/api/project", { project: p });
     state.project = s;
     setReport(s.report);
+    if (!(state.jobState && state.jobState.status === "running")) setTimings(s.timings || null);
     if (!s.exists) out.textContent = "New folder, created on Run.";
     else if (!s.frames) out.textContent = "Folder exists, no frames yet.";
     else {
@@ -815,6 +874,7 @@ async function run(stagesOverride) {
     state.log = [];
     state.etaStart = {};
     $("result").hidden = true;
+    setTimings(null);
     saveLocal();
     poll();
   } catch (e) { toast(e.message); }
@@ -894,6 +954,8 @@ function rebuildLog() {
   appendLog(state.log, false);
 }
 function finishJob(s) {
+  setTimings(s.timings || null);
+  scheduleEstimate();  // a finished run has just taught the estimate
   const res = $("result");
   const txt = $("result-text");
   res.hidden = false;
@@ -1204,7 +1266,7 @@ function drawReport() {
   $("report-sum").textContent = `${rep.frames.length} frames · ${placed} placed again · ${removed} removed`;
 }
 function setReportOpen(open) {
-  if (open) setLog(false);
+  if (open) { setLog(false); setTimingsOpen(false); }
   $("report-drawer").hidden = !open;
   $("btn-report").setAttribute("aria-expanded", String(open));
   if (open) drawReport();
@@ -1215,6 +1277,7 @@ $("report-dropped").addEventListener("change", drawReport);
 
 function setLog(open) {
   if (open && !$("report-drawer").hidden) setReportOpen(false);
+  if (open && !$("timings-drawer").hidden) setTimingsOpen(false);
   $("log-drawer").hidden = !open;
   $("btn-log").setAttribute("aria-expanded", String(open));
   if (open) { $("log").scrollTop = $("log").scrollHeight; clearUnread(); }
@@ -1225,6 +1288,22 @@ addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || document.querySelector(":popover-open")) return;
   if (!$("log-drawer").hidden) setLog(false);
   if (!$("report-drawer").hidden) setReportOpen(false);
+  if (!$("timings-drawer").hidden) setTimingsOpen(false);
+});
+function setTimingsOpen(open) {
+  if (open) { setLog(false); setReportOpen(false); }
+  $("timings-drawer").hidden = !open;
+  $("btn-timings").setAttribute("aria-expanded", String(open));
+}
+function setTimings(t) {
+  $("timings").textContent = t ? t.text : "";
+  $("btn-timings").hidden = !t;
+  if (!t) setTimingsOpen(false);
+}
+$("btn-timings").addEventListener("click", () => setTimingsOpen($("timings-drawer").hidden));
+$("btn-close-timings").addEventListener("click", () => { setTimingsOpen(false); $("btn-timings").focus(); });
+$("btn-copy-timings").addEventListener("click", () => {
+  navigator.clipboard.writeText($("timings").textContent).then(() => toast("Timings copied."), () => toast("Could not copy."));
 });
 $("log-verbose").addEventListener("change", rebuildLog);
 $("btn-copy-log").addEventListener("click", () => {
@@ -1405,7 +1484,8 @@ const HELP = [
     "<b>Global:</b> solves all poses at once. Fast, and the right choice for most walks. <b>Incremental:</b> adds pictures one by one. Slower, but often gets further when the global mapper places too few images."]],
   ["#matcher", "Matching", [
     "Which pairs of pictures COLMAP compares to find shared points.",
-    "<b>Video pairs:</b> only neighbouring frames, and only views looking in similar directions. Fast. <b>Every pair:</b> compares everything with everything. Finds more connections, but the time grows with the square of the image count, so only for small sets."]],
+    "<b>Video pairs:</b> only neighbouring frames, and only views looking in similar directions. The fastest. <b>Every pair:</b> compares everything with everything. Finds more connections, but can take very long: the time grows with the square of the image count.",
+    "The menu shows how much longer than Video pairs it takes, counted from the image pairs of the current settings."]],
   ["#colmap-device", "Compute on", [
     "<b>GPU if usable</b> uses an NVIDIA card with the COLMAP CUDA build when the build supports the card, and falls back to the CPU automatically otherwise.",
     "<b>CPU only</b> skips the GPU from the start. On the CPU, COLMAP uses at most 4096 features per image, about 5x faster for the same result."]],

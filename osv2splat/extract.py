@@ -14,13 +14,14 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from . import geometry as g
+from . import geometry as g, timing
 from .tools import imwrite, tool_path
 
 
@@ -130,6 +131,7 @@ def frame_plan(info, opts):
             turn = TURN_STEP_360 if info.kind == "osv" else TURN_STEP_VIDEO
             times = movement_plan(att, start, end, 1 / fps, turn, max(0.2, 0.5 / fps))
             return {"mode": "motion", "times": times, "step": None, "count": len(times),
+                    "decoded": int((end - start) * min(info.fps, MOTION_DECODE_FPS)),
                     "rate": round(len(times) / max(end - start, 1e-6), 3), "turn": turn,
                     "walking": att.accel is not None}
     kfi = keyframe_interval(info)
@@ -144,8 +146,11 @@ def frame_plan(info, opts):
             kept = drop_still(att, times, TURN_STEP_360 if info.kind == "osv" else TURN_STEP_VIDEO)
             still, times = len(times) - len(kept), kept
         return {"mode": "keyframes", "times": times, "step": step, "count": len(times),
+                "decoded": sum(1 for t in info.keyframes if start - 1e-6 <= t < end),
                 "rate": round(1 / (kfi * step), 3), "still": still}
-    return {"mode": "every", "times": None, "step": None, "count": int(max(0.0, end - start) * fps), "rate": fps}
+    cand = max(1, int(opts.get("candidates") or 3))
+    return {"mode": "every", "times": None, "step": None, "count": int(max(0.0, end - start) * fps), "rate": fps,
+            "decoded": int(max(0.0, end - start) * min(info.fps, fps * cand))}
 
 
 @functools.lru_cache(maxsize=4)
@@ -228,6 +233,7 @@ def plan_views(info, opts, eq_mask):
 def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: threading.Event):
     """- extract the frames of one run into the project folder (layout below)
     - writes colmap/views.json and colmap/image_list.txt for the COLMAP stage"""
+    t_start = time.perf_counter()
     start = min(max(0.0, float(opts.get("start") or 0)), info.duration)
     end = min(max(start, float(opts.get("end") or info.duration)), info.duration)
     out_fps = float(opts["fps"])
@@ -417,6 +423,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             proc.wait()
         if out_idx == 0:
             raise RuntimeError("ffmpeg returned no frames. " + err[-400:])
+        decoded[0] = n
         return out_idx
 
     def _flush(idx, best):
@@ -437,6 +444,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             pending.pop(0)
         pending.append(pool.submit(write, idx, frame, tables))
 
+    decoded = [0]
     try:
         from .gpu import decoder_label, pick_decoder
         decoder = pick_decoder(info, log)
@@ -447,7 +455,8 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             if frames_meta or decoder == "cpu":
                 raise
             log(f"{decoder_label(decoder)} failed, retrying on the CPU: {e}")
-            count = run("cpu")
+            decoder = "cpu"
+            count = run(decoder)
         for p in pending:
             p.result()
     finally:
@@ -466,6 +475,14 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
     (project / "colmap" / "image_list.txt").write_text("\n".join(
         f"{m.view.name}/{m.view.name}_f{f['index']:05d}.jpg" for f in frames_meta for m in maps) + "\n")
     log(f"Wrote {count} frames × {len(maps)} views = {count * len(maps)} images.")
+    rec = timing.current()
+    if rec is not None:
+        size = maps[0].view.size
+        rec.add("frames", time.perf_counter() - t_start, decoded=decoded[0], mode=fplan["mode"],
+                decoder=decoder, images=count * len(maps), in_mp=round(w * h / 1e6, 2),
+                out_mp=round(size * size / 1e6, 3), size=size)
+        timing.facts(input=f"{info.kind.upper()} {w}×{h} decoded, {end - start:.1f} s range, "
+                           f"{count} frames × {len(maps)} views", decoder=decoder)
     corr = [f for f in frames_meta if "stops" in f]
     if corr:
         st = np.array([f["stops"][0] for f in corr])

@@ -23,6 +23,7 @@ import cv2
 import numpy as np
 
 from . import __version__, geometry as g, luts, trainers
+from .colmap_run import match_estimate
 from .extract import grab_frame
 from .osv import probe
 from .pipeline import JOBS, check_options, start_job
@@ -136,6 +137,38 @@ def exposure_summary(path):
     return out
 
 
+def _in_mp(info):
+    from .extract import frame_size
+    w, h = frame_size(info)
+    return round(w * h / 1e6, 2)
+
+
+def estimate_run(body):
+    """- time estimate for Frames and COLMAP from the plan's amounts and the run options"""
+    from . import timing
+    from .gpu import colmap_gpu
+    o = check_options(body.get("options"))
+    p = body.get("plan") or {}
+
+    def num(k):
+        v = p.get(k)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 or v > 1e9:
+            raise ValueError(f"plan.{k}: not a number")
+        return float(v)
+    pairs = p.get("pairs") or {}
+    matcher = o.get("matcher") or "sequential"
+    if not isinstance(pairs.get(matcher), (int, float)):
+        raise ValueError("plan.pairs: missing")
+    use_gpu = colmap_gpu()[2] and o.get("colmap_device") != "cpu"
+    size = int(o.get("size") or 1600)
+    u = {"stages": o.get("stages") or [], "frames": num("frames"), "images": num("images"),
+         "decoded": num("decoded"), "in_mp": num("in_mp"), "mode": p.get("frame_mode"),
+         "decoder": str(body.get("decoder") or "cpu"), "out_mp": size * size / 1e6,
+         "pairs": float(pairs[matcher]), "device": "gpu" if use_gpu else "cpu",
+         "mapper": o.get("mapper") or "global", "pose_check": o.get("pose_check", True)}
+    return timing.estimate(u)
+
+
 def plan(body):
     """- which views survive the mask, and how many frames and images a run makes
     - computed on 1/15 scale lenses, fast enough to run on every change"""
@@ -151,6 +184,8 @@ def plan(body):
         return {"views": [{"name": "cam", "lens": 0, "keep": round(keep, 3), "used": bool(used),
                            "points": [[x0, y0], [x0 + bw, y0], [x0 + bw, y0 + bh], [x0, y0 + bh]]}],
                 "frames": fplan["count"], "images": fplan["count"] * used, "used": used,
+                "pairs": match_estimate([None] * used, fplan["count"], video=True),
+                "decoded": fplan["decoded"], "in_mp": _in_mp(info),
                 "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0),
                 "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
     views = g.make_views(body.get("preset", "standard"), 256, g.lens_indices(body.get("lenses")))
@@ -167,6 +202,8 @@ def plan(body):
     frames = fplan["count"]
     used = sum(1 for v in out if v["used"])
     return {"views": outlines, "frames": frames, "images": frames * used, "used": used,
+            "pairs": match_estimate([v for v, o in zip(views, out) if o["used"]], frames),
+            "decoded": fplan["decoded"], "in_mp": _in_mp(info),
             "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0),
             "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
 
@@ -199,6 +236,12 @@ def project_state(project):
         try:
             st["report"] = json.loads(pc.read_text())
         except ValueError:
+            pass
+    tj = p / "colmap" / "timings.json"
+    if tj.exists():
+        try:
+            st["timings"] = {"text": json.loads(tj.read_text())["text"]}
+        except (ValueError, KeyError):
             pass
     pj = p / "project.json"
     if pj.exists():
@@ -398,6 +441,8 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/plan":
                 info = get_info(b["path"])
                 return self._send(200, plan(check_options(b, info.duration, info.fps)))
+            if u.path == "/api/estimate":
+                return self._send(200, estimate_run(b))
             if u.path == "/api/project":
                 return self._send(200, project_state(b["project"]))
             if u.path == "/api/run":

@@ -17,7 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import trainers
+from . import __version__, timing, trainers
 from .colmap_run import run_colmap
 from .extract import Cancelled, extract
 from .osv import probe
@@ -81,6 +81,7 @@ class Job:
 
     # ---- run
     def _run(self):
+        self.rec = timing.begin()
         try:
             self.project.mkdir(parents=True, exist_ok=True)
             (self.project / "colmap").mkdir(exist_ok=True)
@@ -103,14 +104,29 @@ class Job:
                     s["progress"] = 1.0
                     s["seconds"] = round(time.time() - t0)
                     self.state["result"][key] = res
+            self._save_timings(True)
             with self.lock:
                 self.state["status"] = "done"
                 self.state["current"] = None
         except Cancelled:
+            self._save_timings(False)
             self._fail("cancelled", "Cancelled.")
         except Exception as e:  # noqa: BLE001 - surface every failure to the UI
             self.log(traceback.format_exc(), verbose=True)
+            self._save_timings(False)
             self._fail("error", str(e))
+
+    def _save_timings(self, ok):
+        """- timing summary for the UI and the project; only finished runs teach the estimates"""
+        if not self.rec.steps:
+            return
+        try:
+            run = timing.save(self.project, self.rec, __version__, self.opts, ok)
+        except Exception:  # noqa: BLE001 - timings must never break a run
+            self.log(traceback.format_exc(), verbose=True)
+            return
+        with self.lock:
+            self.state["timings"] = {"text": run["text"], "steps": run["steps"]}
 
     def _fail(self, status, msg):
         with self.lock:
