@@ -177,7 +177,7 @@ CHOICES = {
     "lenses": ("both", "front", "back"),
     "colour": ("dji", "normal", "dlog", "custom"),
     "mapper": ("global", "incremental"),
-    "matcher": ("sequential", "exhaustive"),
+    "matcher": ("sequential", "loop", "exhaustive"),
     "colmap_device": ("auto", "cpu"),
     "trainer": ("brush", "lichtfeld"),
 }

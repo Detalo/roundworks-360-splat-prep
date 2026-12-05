@@ -150,9 +150,12 @@ def match_estimate(views, n, video=False, overlap=8):
     """- image pairs each matching option compares; matching time grows with these"""
     images = n * len(views)
     fast = images * 10 if video else count_pairs(views, n, overlap)
-    return {"sequential": fast, "exhaustive": images * (images - 1) // 2}
+    loop = fast + int(images * min(LOOP_NEIGHBOURS, max(0, images - 1)) * LOOP_NEW_SHARE)
+    return {"sequential": fast, "loop": min(loop, images * (images - 1) // 2), "exhaustive": images * (images - 1) // 2}
 
 
+LOOP_NEIGHBOURS = 50       # loop search: images each image is compared with; ~2/3 become new pairs
+LOOP_NEW_SHARE = 0.65      # measured: 290 images, 100 neighbours -> 64 new pairs per image
 RIG_MIN_FRAMES = 15        # below this the rig is kept fixed; refining needs enough frames
 RIG_MAX_OFFSET = 0.5       # lens offset may be at most half the median step between frames
 RIG_MAX_ROT_DEG = 1.5      # refined view rotations may differ at most this much from the calibration
@@ -232,6 +235,18 @@ def normalise_names(db: Path) -> int:
         return n
     finally:
         con.close()
+
+
+def count_matched_pairs(db: Path) -> int:
+    """- image pairs COLMAP has compared so far (0 if unknown)"""
+    try:
+        con = sqlite3.connect(str(db))
+        try:
+            return int(con.execute("SELECT COUNT(*) FROM matches").fetchone()[0])
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return 0
 
 
 def mean_keypoints(db: Path) -> float | None:
@@ -464,6 +479,11 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
 
     stage("matching", 0, "Matching images…")
     matcher = opts.get("matcher", "sequential")
+    loop = matcher == "loop"   # Video pairs, then COLMAP's image search for places seen again
+    vocab_tree = None
+    if loop:
+        from .vocab import ensure as ensure_vocab
+        vocab_tree = ensure_vocab(log)   # before matching, so a failed download costs no time
     if video and matcher != "exhaustive":
         matcher = "video"  # COLMAP's own sequential matcher: each frame with its next neighbours
     elif matcher != "exhaustive":
@@ -483,7 +503,24 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     t0 = time.perf_counter()
     timing.begin_step("matching")
     gpu_step(match_cmd, match_line)
-    n_pairs = (total_images * (total_images - 1) // 2 if matcher == "exhaustive"
+    if loop:
+        n_look = min(LOOP_NEIGHBOURS, max(1, total_images - 1))
+
+        def loop_line(line):
+            m = PROGRESS_RE.search(line)
+            if m:
+                i, n = int(m.group(1)), int(m.group(2))
+                stage("matching", i / max(1, n), f"Loop search: image {i} of {n}")
+
+        log(f"Loop search: each image is compared with the {n_look} that look most alike, wherever they are "
+            "in the recording.")
+        before = count_matched_pairs(db)
+        gpu_step(lambda gpu: [colmap, "vocab_tree_matcher", "--database_path", db, "--FeatureMatching.use_gpu", gpu,
+                              "--VocabTreeMatching.vocab_tree_path", vocab_tree,
+                              "--VocabTreeMatching.num_images", str(n_look)], loop_line)
+        after = count_matched_pairs(db)
+        log(f"Loop search added {max(0, after - before)} image pairs ({after} in all).")
+    n_pairs = (count_matched_pairs(db) if loop else total_images * (total_images - 1) // 2 if matcher == "exhaustive"
                else total_images * 10 if matcher == "video" else len(pairs))
     took("matching", t0, pairs=n_pairs, matcher=matcher, images=total_images, device=device(), keypoints=kp)
 

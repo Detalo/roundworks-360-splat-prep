@@ -202,6 +202,10 @@ for lenses in ((0, 1), (0,)):
         meta = {"views": vmeta, "count": n, "frames": [{"index": i} for i in range(1, n + 1)]}
         ok = ok and count_pairs(views, n) == len(make_pairs(meta, 8))
 check("pair count matches the pair list", ok)
+from osv2splat.colmap_run import match_estimate  # noqa: E402
+est = match_estimate(views, 30)
+check("loop search lies between video pairs and every pair",
+      est["sequential"] < est["loop"] <= est["exhaustive"])
 
 u = {"stages": ["extract", "colmap"], "frames": 30, "images": 300, "decoded": 30, "in_mp": 29.5, "mode": "keyframes",
      "decoder": "cpu", "out_mp": 2.56, "pairs": 3600.0, "device": "cpu", "mapper": "global", "pose_check": True}

@@ -2,6 +2,20 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0-beta.1 – pre-release
+
+Beta for testing, from the `beta/loop-search` branch. The normal download stays on 1.2.0 until
+this is finished.
+
+- **Loop search** (new under **COLMAP → Matching**: *Video pairs + loop search*, `--matcher loop`).
+  After the video pairs, COLMAP searches all images for the 50 that look most alike, wherever they
+  are in the recording, and compares those too. That ties a place you walked past more than once,
+  and what the back lens saw after the front lens, so those views no longer sit slightly apart in
+  the model, a common source of doubled objects in the splat. It uses COLMAP's vocabulary tree,
+  downloaded once (72 MB) from COLMAP's GitHub release and checked against its checksum. The menu
+  shows how much longer it takes than Video pairs; the ghost hint now suggests it before Every
+  pair. Not yet tested on a long recording with places walked past twice.
+
 ## 1.2.0 – 2026-12-05
 
 **Frames**

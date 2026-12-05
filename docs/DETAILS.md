@@ -166,9 +166,10 @@ For projects made before the check existed:
 **COLMAP → Matching** decides which pairs of pictures COLMAP compares to find shared points:
 
 - **Video pairs** (default): views of the same and the next frame that look in similar directions, plus the same view a few frames apart and at doubling distances (2, 4, 8, … frames). Fast, and enough for most walks. It never compares the front lens with the back lens a few frames apart, or a place you walk past twice, so those views are only loosely tied together.
-- **Every pair:** every image with every other. It finds every connection there is, but the time grows with the square of the image count *and* with the square of the keypoints per image: 918 images of a furnished room took about 70 minutes of matching on an RTX 3060, against seconds with Video pairs. The menu shows for the current settings how much longer it takes (e.g. *~36× as long*), and the note below it counts the pairs. If a splat shows ghosts or doubled objects, it is worth a try.
+- **Video pairs + loop search:** the video pairs first, then COLMAP's image search (`vocab_tree_matcher`): every image is turned into "visual words" with COLMAP's vocabulary tree and compared with the **50** images that look most alike, wherever they are in the recording. That ties a place you walked past more than once, and what the back lens saw after the front lens, so those views no longer sit slightly apart (a common source of doubled objects). Look-alike structures (identical windows, rows of trees) can be matched wrongly; COLMAP's geometric check removes most of them. The vocabulary tree is COLMAP's own file (72 MB, Flickr 100K, 256K words), downloaded once from COLMAP's GitHub release and checked against the checksum COLMAP names for it; it is kept with the other tools.
+- **Every pair:** every image with every other. It finds every connection there is, but the time grows with the square of the image count *and* with the square of the keypoints per image: 918 images of a furnished room took about 70 minutes of matching on an RTX 3060, against seconds with Video pairs. The menu shows for the current settings how much longer it takes (e.g. *~36× as long*), and the note below it counts the pairs. If a splat shows ghosts or doubled objects, try the loop search first, then Every pair.
 
-Command line: `--matcher sequential|exhaustive`.
+Command line: `--matcher sequential|loop|exhaustive`.
 
 ## Time estimates and timings
 

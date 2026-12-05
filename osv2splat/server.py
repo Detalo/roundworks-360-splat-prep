@@ -190,7 +190,7 @@ def estimate_units(o, body):
     u = {"stages": o.get("stages") or [], "frames": num("frames"), "images": num("images"),
          "decoded": num("decoded"), "in_mp": num("in_mp"), "mode": p.get("frame_mode"),
          "decoder": str(body.get("decoder") or "cpu"), "out_mp": size * size / 1e6,
-         "pairs": float(pairs[matcher]), "device": "gpu" if use_gpu else "cpu",
+         "pairs": float(pairs[matcher]), "matcher": matcher, "device": "gpu" if use_gpu else "cpu",
          "mapper": o.get("mapper") or "global", "pose_check": o.get("pose_check", True)}
     return u
 

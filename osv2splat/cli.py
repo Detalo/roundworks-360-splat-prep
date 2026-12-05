@@ -47,7 +47,9 @@ def main(argv=None):
     ap.add_argument("--mask", default="", help="Equirectangular mask PNG (white = keep)")
     ap.add_argument("--mask-bottom", type=float, default=0, help="Ignore everything more than N degrees below the horizon")
     ap.add_argument("--mapper", default="global", choices=["global", "incremental"])
-    ap.add_argument("--matcher", default="sequential", choices=["sequential", "exhaustive"])
+    ap.add_argument("--matcher", default="sequential", choices=["sequential", "loop", "exhaustive"],
+                    help="sequential = video pairs (fast), loop = video pairs plus a search for places seen again "
+                         "(downloads COLMAP's 72 MB vocabulary tree once), exhaustive = every pair (slow)")
     ap.add_argument("--stages", default="extract,colmap")
     ap.add_argument("--trainer", default="brush", choices=["brush", "lichtfeld"])
     ap.add_argument("--steps", type=int, default=30000)

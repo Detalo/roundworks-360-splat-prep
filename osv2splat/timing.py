@@ -36,6 +36,7 @@ RATES = {
     "frames_fixed": 3.0,   # decoder test, mask and view setup
     "features": {"cpu": 0.105, "gpu": 0.017},
     "matching": {"cpu": 0.0173, "gpu": 0.0099},   # at KEYPOINTS per image
+    "loop_per_image": 0.05,   # loop search: looking each image up in the vocabulary tree (a guess, CPU)
     "mapping": {"global": {"cpu": 0.0113, "gpu": 0.012}, "incremental": {"cpu": 0.05, "gpu": 0.05}},
     "mapping_fixed": 3.0,
     "posecheck": 0.06,
@@ -208,7 +209,8 @@ def built_in(name, u) -> float:
     if name == "matching":
         # before a run the keypoints are unknown: assume a textured scene (dark or plain ones match faster)
         kp = (u.get("keypoints") or KEYPOINTS) / KEYPOINTS
-        return u["pairs"] * RATES["matching"][_kind(u.get("device"))] * kp * kp
+        search = u["images"] * RATES["loop_per_image"] if u.get("matcher") == "loop" else 0.0
+        return u["pairs"] * RATES["matching"][_kind(u.get("device"))] * kp * kp + search
     if name == "mapping":
         rate = RATES["mapping"].get(u.get("mapper"), RATES["mapping"]["global"])[_kind(u.get("device"))]
         return RATES["mapping_fixed"] + rate * u["images"] ** MAP_EXPONENT

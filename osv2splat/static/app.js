@@ -691,8 +691,8 @@ function updateStrip() {
   $("d-images").textContent = p ? nf.format(p.images) : "–";
 }
 // matching time grows with the number of image pairs; the plan counts them for each option
-function timesSlower(pairs) {
-  const r = pairs.exhaustive / Math.max(1, pairs.sequential);
+function timesSlower(pairs, key = "exhaustive") {
+  const r = pairs[key] / Math.max(1, pairs.sequential);
   if (r < 1.5) return "about as long";
   return `~${nf.format(r >= 100 ? Math.round(r / 10) * 10 : Math.round(r))}× as long`;
 }
@@ -700,17 +700,23 @@ function updateMatcherEstimate() {
   const pairs = state.plan && state.plan.pairs;
   const sel = $("matcher");
   const every = sel.querySelector('option[value="exhaustive"]');
+  const loop = sel.querySelector('option[value="loop"]');
   const mn = $("matcher-note");
   if (!pairs || !pairs.sequential) {
     every.textContent = "Every pair (much slower)";
+    loop.textContent = "Video pairs + loop search";
     mn.textContent = "";
     return;
   }
   every.textContent = `Every pair (${timesSlower(pairs)})`;
+  loop.textContent = `Video pairs + loop search (${timesSlower(pairs, "loop")})`;
   mn.innerHTML = sel.value === "exhaustive"
     ? `Every pair compares <b>${nf.format(pairs.exhaustive)}</b> image pairs instead of ${nf.format(pairs.sequential)}: `
       + `matching takes ${timesSlower(pairs)} as Video pairs. The gap grows with the square of the image count.`
-    : "If the splat shows ghosts or doubled objects, try <b>Every pair</b>.";
+    : sel.value === "loop"
+      ? `About <b>${nf.format(pairs.loop)}</b> image pairs instead of ${nf.format(pairs.sequential)}: the loop search ties places `
+        + "you walked past more than once, and what the front and back lens both saw. Downloads COLMAP's 72 MB vocabulary tree on first use."
+      : "If the splat shows ghosts or doubled objects, try <b>Video pairs + loop search</b>, then <b>Every pair</b>.";
 }
 // time estimate for Frames and COLMAP: built-in rates, refined by this computer's finished runs
 let estimateTimer;
@@ -1865,9 +1871,11 @@ const HELP = [
     "<b>Global:</b> solves all poses at once. Fast, and the right choice for most walks. <b>Incremental:</b> adds pictures one by one. Slower, but often gets further when the global mapper places too few images."]],
   ["#matcher", "Matching", [
     "Which pairs of pictures COLMAP compares to find shared points.",
-    "<b>Video pairs:</b> only neighbouring frames, and only views looking in similar directions. The fastest. <b>Every pair:</b> compares everything with everything. Finds more connections, but can take very long: the time grows with the square of the image count.",
-    "The menu shows how much longer than Video pairs it takes, counted from the image pairs of the current settings.",
-    "<b>Ghosts or doubled objects in the splat?</b> Try Every pair. Video pairs never compares the front lens with the back lens a few frames apart, or a place you walk past twice, so those views are only loosely tied together."]],
+    "<b>Video pairs:</b> only neighbouring frames, and only views looking in similar directions. The fastest.",
+    "<b>Video pairs + loop search:</b> after the video pairs, COLMAP searches all images for the ones that look most alike, wherever they are in the recording, and compares those too. That ties a place you walked past twice, and what the back lens saw after the front lens. Uses COLMAP's vocabulary tree, downloaded once (72 MB).",
+    "<b>Every pair:</b> compares everything with everything. Finds every connection, but can take very long: the time grows with the square of the image count.",
+    "The menu shows how much longer than Video pairs each takes, counted from the image pairs of the current settings.",
+    "<b>Ghosts or doubled objects in the splat?</b> Video pairs never compares the front lens with the back lens a few frames apart, or a place you walk past twice, so those views are only loosely tied together. Try the loop search first, then Every pair."]],
   ["#colmap-device", "Compute on", [
     "<b>GPU if usable</b> uses an NVIDIA card with the COLMAP CUDA build when the build supports the card, and falls back to the CPU automatically otherwise.",
     "<b>CPU only</b> skips the GPU from the start. On the CPU, COLMAP uses at most 4096 features per image, about 5x faster for the same result."]],
