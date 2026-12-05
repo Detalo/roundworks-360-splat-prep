@@ -2,6 +2,19 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.2.0-beta.4 – pre-release
+
+Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.3.
+
+- **Colour chosen from the recording.** The Osmo 360 stores in the file whether it recorded in
+  D-Log M or with normal colours. When you open a recording, **Colour** now switches to the
+  matching choice by itself: *D-Log M → Rec.709 (DJI LUT)* for D-Log M, *Normal colours* otherwise.
+  The note below says what the file was recorded with, and warns when the choice does not match.
+  An own .cube LUT is left as it is. Other cameras and ordinary videos work as before.
+- **Hint for ghosts.** Under **Matching**: if the splat shows ghosts or doubled objects, try
+  *Every pair*. The help (ⓘ) explains why: *Video pairs* never compares the front lens with the
+  back lens a few frames apart, or a place you walk past twice.
+
 ## 1.2.0-beta.3 – pre-release
 
 Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.2.

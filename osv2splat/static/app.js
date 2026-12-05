@@ -596,6 +596,13 @@ async function openPath(path, { quiet = false } = {}) {
       const w = document.createElement("span"); w.className = "warn"; w.textContent = " · no lens calibration found, using a generic model";
       $("facts").append(w);
     }
+    // the camera says which colour profile it recorded with: pick the matching conversion
+    // (an own LUT stays: it was chosen on purpose)
+    const want = { dlog: "dji", normal: "normal" }[info.colour_profile];
+    if (isNew && want && $("colour").value !== "custom" && $("colour").value !== want) {
+      $("colour").value = want;
+      $("colour").dispatchEvent(new Event("change", { bubbles: true }));
+    }
     print.dataset.state = "ready";
     $("btn-info").hidden = info.kind === "video";
     details.path = null;  // new file: read its details again on next open
@@ -704,7 +711,7 @@ function updateMatcherEstimate() {
   mn.innerHTML = sel.value === "exhaustive"
     ? `Every pair compares <b>${nf.format(pairs.exhaustive)}</b> image pairs instead of ${nf.format(pairs.sequential)}: `
       + `matching takes ${timesSlower(pairs)} as Video pairs. The gap grows with the square of the image count.`
-    : "";
+    : "If the splat shows ghosts or doubled objects, try <b>Every pair</b>.";
 }
 // time estimate for Frames and COLMAP: built-in rates, refined by this computer's finished runs
 let estimateTimer;
@@ -757,8 +764,11 @@ function updateNotes() {
 
   const cn2 = $("colour-note");
   const col = $("colour").value;
+  const prof = state.info && state.info.colour_profile;
+  const seen = { dlog: "Recorded in D-Log M (read from the file). ", normal: "Recorded with normal colours (read from the file). " }[prof] || "";
+  const odd = (prof === "dlog" && col === "normal") || (prof === "normal" && (col === "dji" || col === "dlog"));
   if (!(col === "dji" && !(state.status && state.status.dji_lut) && djiLutPromise)) {
-    cn2.textContent = {
+    cn2.textContent = seen + (odd ? (prof === "dlog" ? "Choose DJI LUT for natural colours. " : "The DJI LUT would make it too strong; choose Normal colours. ") : "") + {
       dji: "For recordings made in D-Log M. Converted with DJI's official Osmo 360 LUT, downloaded from DJI on first use.",
       normal: "For recordings made with the normal colour profile. Recommended.",
       dlog: "Keeps the flat D-Log M look. Only useful if you grade the splat yourself later.",
@@ -1485,7 +1495,8 @@ const HELP = [
   ["#matcher", "Matching", [
     "Which pairs of pictures COLMAP compares to find shared points.",
     "<b>Video pairs:</b> only neighbouring frames, and only views looking in similar directions. The fastest. <b>Every pair:</b> compares everything with everything. Finds more connections, but can take very long: the time grows with the square of the image count.",
-    "The menu shows how much longer than Video pairs it takes, counted from the image pairs of the current settings."]],
+    "The menu shows how much longer than Video pairs it takes, counted from the image pairs of the current settings.",
+    "<b>Ghosts or doubled objects in the splat?</b> Try Every pair. Video pairs never compares the front lens with the back lens a few frames apart, or a place you walk past twice, so those views are only loosely tied together."]],
   ["#colmap-device", "Compute on", [
     "<b>GPU if usable</b> uses an NVIDIA card with the COLMAP CUDA build when the build supports the card, and falls back to the CPU automatically otherwise.",
     "<b>CPU only</b> skips the GPU from the start. On the CPU, COLMAP uses at most 4096 features per image, about 5x faster for the same result."]],
