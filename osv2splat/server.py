@@ -146,8 +146,12 @@ def _in_mp(info):
 def estimate_run(body):
     """- time estimate for Frames and COLMAP from the plan's amounts and the run options"""
     from . import timing
+    return timing.estimate(estimate_units(check_options(body.get("options")), body))
+
+
+def estimate_units(o, body):
+    """- the amounts a run works on, from the UI's plan, for the time estimates"""
     from .gpu import colmap_gpu
-    o = check_options(body.get("options"))
     p = body.get("plan") or {}
 
     def num(k):
@@ -166,7 +170,7 @@ def estimate_run(body):
          "decoder": str(body.get("decoder") or "cpu"), "out_mp": size * size / 1e6,
          "pairs": float(pairs[matcher]), "device": "gpu" if use_gpu else "cpu",
          "mapper": o.get("mapper") or "global", "pose_check": o.get("pose_check", True)}
-    return timing.estimate(u)
+    return u
 
 
 def plan(body):
@@ -451,7 +455,12 @@ class Handler(BaseHTTPRequestHandler):
                 if "extract" in opts["stages"] and not info:
                     raise ValueError("Open a recording first.")
                 mask = decode_mask(b.get("mask"))
-                job = start_job(info.path if info else "", Path(str(b.get("project") or "")).expanduser(), opts, mask)
+                try:
+                    units = estimate_units(opts, b) if b.get("plan") else None
+                except (ValueError, TypeError, KeyError):
+                    units = None   # no time left shown; the run itself does not need it
+                job = start_job(info.path if info else "", Path(str(b.get("project") or "")).expanduser(), opts, mask,
+                                units)
                 return self._send(200, {"id": job.id})
             if u.path == "/api/cancel":
                 job = JOBS.get(b.get("id", ""))

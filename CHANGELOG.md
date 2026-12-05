@@ -2,6 +2,17 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.2.0-beta.6 – pre-release
+
+Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.5.
+
+- **Time left while a run is going.** The run box at the bottom now says when the run will be
+  done, e.g. *Running · 1 min · finishes in ~2 min (21:41)*. It starts from the estimate and
+  adapts as the run goes: a step that ran slower or faster than planned moves the rest of that
+  stage along, matching is worked out again with the keypoints the images really have, and the
+  running step counts its own progress more the further it is. The number counts down smoothly
+  instead of jumping when COLMAP reports in blocks. It replaces the time left shown per stage.
+
 ## 1.2.0-beta.5 – pre-release
 
 Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.4.

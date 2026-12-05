@@ -19,7 +19,6 @@ const state = {
   plan: null,
   log: [],
   dirtyMask: false,
-  etaStart: {},        // stage -> {t, p}
 };
 
 /* ---------------------------------------------------------------- api */
@@ -727,6 +726,10 @@ function fmtSpan([lo, hi]) {
   return a.endsWith(" min") && b.endsWith(" min") && !a.includes(" h") && !b.includes(" h")
     ? `${a.slice(0, -4)}–${b}` : `${a} – ${b}`;
 }
+function planAmounts() {
+  const p = state.plan;
+  return p && p.pairs ? { frames: p.frames, images: p.images, decoded: p.decoded, in_mp: p.in_mp, frame_mode: p.frame_mode, pairs: p.pairs } : null;
+}
 async function refreshEstimate() {
   const tn = $("time-note");
   const o = readOptions();
@@ -735,7 +738,7 @@ async function refreshEstimate() {
   try {
     const e = await api("/api/estimate", {
       options: o, decoder: state.info && state.info.decoder,
-      plan: { frames: p.frames, images: p.images, decoded: p.decoded, in_mp: p.in_mp, frame_mode: p.frame_mode, pairs: p.pairs },
+      plan: planAmounts(),
     });
     const parts = [];
     if (e.frames) parts.push(`Frames ${fmtSpan(e.frames)}`);
@@ -879,10 +882,11 @@ async function run(stagesOverride) {
     const r = await api("/api/run", {
       path: state.info ? state.info.path : "", project: $("project").value.trim(), options: o,
       mask: o.stages.includes("extract") ? maskDataURL() : null,
+      decoder: state.info && state.info.decoder, plan: planAmounts(),
     });
     state.job = { id: r.id, since: 0 };
+    shownLeft = null;
     state.log = [];
-    state.etaStart = {};
     $("result").hidden = true;
     setTimings(null);
     saveLocal();
@@ -901,19 +905,28 @@ async function poll() {
   if (s.status === "running") setTimeout(poll, 1000);
   else finishJob(s);
 }
-function eta(stage) {
-  if (stage.status !== "running" || stage.progress <= 0.02) return "";
-  const now = performance.now() / 1000;
-  const st = state.etaStart[stage.key] || (state.etaStart[stage.key] = { t: now, p: stage.progress });
-  const dp = stage.progress - st.p;
-  const dt = now - st.t;
-  if (dp <= 0.01 || dt < 5) return "";
-  return `${fmtDuration(((1 - stage.progress) * dt) / dp)} left`;
+// time left for the whole run: the server's value (plan + how the run is going) arrives in steps,
+// e.g. once per matching block; count down smoothly and move toward each new value gradually
+let shownLeft = null;
+function smoothLeft(server, elapsed) {
+  if (server == null) { shownLeft = null; return null; }
+  if (!shownLeft || elapsed < shownLeft.elapsed) { shownLeft = { v: server, elapsed }; return server; }
+  const counted = Math.max(0, shownLeft.v - (elapsed - shownLeft.elapsed));
+  const v = counted + (server - counted) * 0.15;
+  shownLeft = { v, elapsed };
+  return v;
+}
+function fmtLeft(sec) {
+  if (sec < 45) return "under a minute";
+  const at = new Date(Date.now() + sec * 1000);
+  return `~${fmtDuration(sec)} (${at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`;
 }
 function renderJob(s) {
   const box = $("run-stages");
   box.replaceChildren();
-  $("run-label").textContent = s.status === "running" ? `Running · ${fmtDuration(s.elapsed)}` : "Last run";
+  $("run-label").textContent = s.status === "running"
+    ? `Running · ${fmtDuration(s.elapsed)}` + (s.left != null ? ` · finishes in ${fmtLeft(smoothLeft(s.left, s.elapsed))}` : "")
+    : "Last run";
   for (const st of s.stages) {
     const el = document.createElement("div");
     el.className = "stage";
@@ -921,7 +934,7 @@ function renderJob(s) {
     const pct = Math.round(st.progress * 100);
     const word = { pending: "waiting", running: `${pct} %`, done: st.seconds != null ? `done · ${fmtDuration(st.seconds)}` : "done", error: "failed", cancelled: "cancelled" }[st.status];
     const n = document.createElement("span"); n.className = "n"; n.textContent = `${st.label} ${word}`;
-    const m = document.createElement("span"); m.className = "m"; m.textContent = st.status === "running" ? [st.message, eta(st)].filter(Boolean).join(" · ") : "";
+    const m = document.createElement("span"); m.className = "m"; m.textContent = st.status === "running" ? st.message : "";
     const meter = document.createElement("span"); meter.className = "meter";
     const i = document.createElement("i"); i.style.transform = `scaleX(${st.progress})`; meter.append(i);
     el.append(n, meter, m);

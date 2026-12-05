@@ -422,6 +422,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
             raise RuntimeError("feature_extractor found no features in any image (see the log for COLMAP's errors)")
 
     t0 = time.perf_counter()
+    timing.begin_step("features")
     gpu_step(feat_cmd, feat_line, feat_check)
     kp = mean_keypoints(db)
     took("features", t0, images=total_images, out_mp=round(size * size / 1e6, 3), size=size, device=device(),
@@ -480,6 +481,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
                 "--match_list_path", work / "pairs.txt", "--match_type", "pairs"]
 
     t0 = time.perf_counter()
+    timing.begin_step("matching")
     gpu_step(match_cmd, match_line)
     n_pairs = (total_images * (total_images - 1) // 2 if matcher == "exhaustive"
                else total_images * 10 if matcher == "video" else len(pairs))
@@ -563,6 +565,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
         return best, sizes[best], len(models)
 
     t0 = time.perf_counter()
+    timing.begin_step("mapping")
     best, reg, n_models = map_and_pick()
     check = analyze_model(best, views)
     if not rig_warning and refine_state["refine"] == "1" and (check["lens_offset_steps"] > RIG_MAX_OFFSET
@@ -590,6 +593,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
         log("Warning: " + warning)
 
     t0 = time.perf_counter()
+    timing.begin_step("posecheck")
     pose = PoseCheck(project, db, log, cancel)
     if opts.get("pose_check", True):
         stage("mapping", 0.99, "Checking the camera path…")

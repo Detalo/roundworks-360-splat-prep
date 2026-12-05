@@ -234,6 +234,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
     """- extract the frames of one run into the project folder (layout below)
     - writes colmap/views.json and colmap/image_list.txt for the COLMAP stage"""
     t_start = time.perf_counter()
+    timing.begin_step("frames")
     start = min(max(0.0, float(opts.get("start") or 0)), info.duration)
     end = min(max(start, float(opts.get("end") or info.duration)), info.duration)
     out_fps = float(opts["fps"])

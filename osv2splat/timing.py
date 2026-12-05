@@ -54,19 +54,33 @@ _local = threading.local()
 
 
 class Recorder:
-    """- the steps of one run, in order: name, seconds, amounts, device"""
+    """- the steps of one run, in order: name, seconds, amounts, device; and the one running now"""
     def __init__(self):
         self.steps: list[dict] = []
         self.facts: dict = {}
+        self.now: tuple | None = None   # (step, perf_counter at its start)
 
     def add(self, name, seconds, **units):
         self.steps.append({"step": name, "seconds": round(float(seconds), 2), **units})
+        self.now = None
+
+
+def begin_step(name):
+    """- a step starts now (for the time left while it runs)"""
+    rec = current()
+    if rec is not None:
+        rec.now = (name, time.perf_counter())
 
 
 def begin() -> Recorder:
     """- start recording for the current thread (one run)"""
     _local.rec = Recorder()
     return _local.rec
+
+
+def use(rec: Recorder):
+    """- record into rec from the current thread (a job thread)"""
+    _local.rec = rec
 
 
 def current() -> Recorder | None:
@@ -241,30 +255,83 @@ def learned() -> dict:
     return out
 
 
-def estimate(u: dict) -> dict:
-    """- seconds (low, high) for Frames and COLMAP from the planned amounts and options
+def plan_steps(u: dict) -> list[dict]:
+    """- the steps a run will do, each with its expected seconds (built-in rate × learned factor)
     u: stages, frames, images, decoded, mode, decoder, in_mp, out_mp, pairs, device, mapper, pose_check"""
     learn = learned()
-    out, taught = {}, True
-    plan = []
+    steps = []
     if "extract" in u["stages"]:
-        plan.append(("frames", "frames", {**u, "device": u.get("decoder")}))
+        steps.append({"stage": "frames", "step": "frames", "u": {**u, "device": u.get("decoder")}})
     if "colmap" in u["stages"]:
-        plan += [("colmap", "features", u), ("colmap", "matching", u), ("colmap", "mapping", u)]
-        if u.get("pose_check", True):
-            plan.append(("colmap", "posecheck", u))
-        plan.append(("colmap", "other", u))
-    for stage, name, uu in plan:
-        sec = built_in(name, uu)
-        lk = learn.get((name, _kind(uu.get("device"))))
-        if lk:
-            sec *= lk["factor"]
-        elif name != "other":
-            taught = False
-        lo, hi = SPREAD[name]
-        a, b = out.get(stage, (0.0, 0.0))
-        out[stage] = (a + sec * lo, b + sec * hi)
-    return {"frames": out.get("frames"), "colmap": out.get("colmap"), "learned": taught}
+        names = ["features", "matching", "mapping"] + (["posecheck"] if u.get("pose_check", True) else []) + ["other"]
+        steps += [{"stage": "colmap", "step": n, "u": dict(u)} for n in names]
+    for s in steps:
+        lk = learn.get((s["step"], _kind(s["u"].get("device"))))
+        s["factor"] = lk["factor"] if lk else 1.0
+        s["learned"] = bool(lk) or s["step"] == "other"
+        s["est"] = built_in(s["step"], s["u"]) * s["factor"]
+    return steps
+
+
+def estimate(u: dict) -> dict:
+    """- seconds (low, high) for Frames and COLMAP from the planned amounts and options"""
+    out = {}
+    steps = plan_steps(u)
+    for s in steps:
+        lo, hi = SPREAD[s["step"]]
+        a, b = out.get(s["stage"], (0.0, 0.0))
+        out[s["stage"]] = (a + s["est"] * lo, b + s["est"] * hi)
+    return {"frames": out.get("frames"), "colmap": out.get("colmap"), "learned": all(s["learned"] for s in steps)}
+
+
+# where each COLMAP step sits in the COLMAP stage's progress bar (see run_colmap)
+SPANS = {"frames": (0.0, 1.0), "features": (0.0, 0.35), "matching": (0.36, 0.6), "mapping": (0.6, 0.98),
+         "posecheck": (0.98, 1.0), "other": (0.98, 1.0)}
+
+
+def remaining(steps: list[dict], rec: Recorder, progress: dict) -> float | None:
+    """- seconds left in a running job, adapting as it goes
+    - steps already done in this run show how far off the plan is: later steps of the same
+      stage are scaled by that (damped), and matching uses the keypoints features really found
+    - the running step blends the plan with its own progress (more of the progress the further it is)
+    progress: stage key ("extract"/"colmap") -> 0..1 of that stage"""
+    if not steps:
+        return None
+    done = {s["step"]: s for s in rec.steps}
+    ratios: dict[str, list] = {}
+    for s in steps:
+        d = done.get(s["step"])
+        if d and s["step"] != "other":
+            est = built_in(s["step"], {**s["u"], **d}) * s["factor"]
+            if est > 1:
+                ratios.setdefault(s["stage"], []).append(d["seconds"] / est)
+    kp = (done.get("features") or {}).get("keypoints")
+    left = 0.0
+    now = time.perf_counter()
+    for s in steps:
+        if s["step"] in done:
+            continue
+        r = ratios.get(s["stage"])
+        k = 1.0
+        if r:
+            import math
+            k = max(0.25, min(4.0, math.exp(sum(math.log(x) for x in r) / len(r)))) ** 0.6
+        uu = {**s["u"], "keypoints": kp} if s["step"] == "matching" and kp else s["u"]
+        est = built_in(s["step"], uu) * s["factor"] * k
+        if rec.now and rec.now[0] == s["step"]:
+            elapsed = now - rec.now[1]
+            a, b = SPANS[s["step"]]
+            p = progress.get("extract" if s["stage"] == "frames" else "colmap", 0.0)
+            frac = max(0.0, min(1.0, (p - a) / (b - a))) if b > a else 0.0
+            by_plan = max(est - elapsed, 0.0)
+            if frac > 0.05:
+                by_progress = elapsed / frac - elapsed
+                left += frac * by_progress + (1 - frac) * by_plan
+            else:
+                left += by_plan if by_plan > 0 else elapsed * 0.25
+        else:
+            left += est
+    return left
 
 
 # ---- saving and the summary
