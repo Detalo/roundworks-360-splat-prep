@@ -192,6 +192,15 @@ code { font: inherit; font-weight: 600; }
 .f .stages { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
 .f .run { color: #a72a21; font-weight: 600; }
 
+/* ---------- Features (two banded columns, same rows as the requirements) ---------- */
+.feats { padding: var(--section) var(--margin) 0; }
+.feats h2 { font-size: var(--step-head); line-height: 0.98; letter-spacing: -0.03em; margin-bottom: 56px; }
+.feats h2 .soft { color: var(--muted); display: block; }
+.feats-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px; }
+.feats h3 { font-size: 1.125rem; margin: 0 0 14px; }
+.feats .band { grid-template-columns: 30% minmax(0, 1fr); }
+@media (max-width: 900px) { .feats-body { grid-template-columns: minmax(0, 1fr); } }
+
 /* ---------- Requirements (tabs + banded rows) ---------- */
 .reqs { padding: var(--section) var(--margin) 0; }
 .reqs-head { display: flex; justify-content: space-between; align-items: end; gap: 24px; flex-wrap: wrap; margin-bottom: 56px; }
@@ -338,6 +347,7 @@ code { font: inherit; font-weight: 600; }
   <ul>
     <li><a href="#why">Why</a></li>
     <li><a href="#steps">How it works</a></li>
+    <li><a href="#features">Features</a></li>
     <li><a href="#requirements">Requirements</a></li>
     <li><a href="https://github.com/Detalo/roundworks-360-splat-prep">GitHub</a></li>
   </ul>
@@ -467,6 +477,32 @@ code { font: inherit; font-weight: 600; }
       </ul></div>
     </li>
   </ol>
+</section>
+
+<section class="feats" id="features" aria-labelledby="feats-h">
+  <h2 id="feats-h" data-rise>Read from the recording <span class="soft">and checked before training</span></h2>
+  <div class="feats-body">
+    <div data-rise>
+      <h3>What the file tells it</h3>
+      <ul class="bands">
+        <li class="band"><span class="k">Colour profile</span><span class="v"><b>D-Log M or normal colours, read from the file.</b><span>D-Log M is converted with DJI's own LUT.</span></span></li>
+        <li class="band"><span class="k">Standing still</span><span class="v"><b>Frames where you stopped walking are left out.</b><span>The accelerometer shows it; COLMAP saves the time.</span></span></li>
+        <li class="band"><span class="k">Pose check</span><span class="v"><b>Every camera position is compared with the camera's own orientation.</b><span>They agree to about 0.2°; a frame placed wrongly is placed again or removed.</span></span></li>
+        <li class="band"><span class="k">Gravity</span><span class="v"><b>The finished model stands upright.</b><span>Down is down when you open it in the trainer.</span></span></li>
+        <li class="band"><span class="k">Keyframes</span><span class="v"><b>Only the keyframes are decoded.</b><span>About four times faster than decoding every frame.</span></span></li>
+      </ul>
+    </div>
+    <div data-rise style="--i:1">
+      <h3>For long sessions</h3>
+      <ul class="bands">
+        <li class="band"><span class="k">Time estimate</span><span class="v"><b>How long a run takes, before you start.</b><span>It learns from every run on your computer and counts down while it runs.</span></span></li>
+        <li class="band"><span class="k">Queue</span><span class="v"><b>Several recordings, one after another.</b><span>Frames and COLMAP for each, e.g. overnight.</span></span></li>
+        <li class="band"><span class="k">3D view</span><span class="v"><b>Camera path and point cloud, to turn and zoom.</b><span>Click a camera to jump to that moment in the video.</span></span></li>
+        <li class="band"><span class="k">Checks</span><span class="v"><b>A rig, a mapper or a GPU step that fails is tried again another way.</b><span>Doubtful points are removed before training.</span></span></li>
+        <li class="band"><span class="k">Setup</span><span class="v"><b>Python, FFmpeg, COLMAP and Brush in one go.</b><span>Each download is checked against its published checksum.</span></span></li>
+      </ul>
+    </div>
+  </div>
 </section>
 
 <section class="reqs" id="requirements" aria-labelledby="reqs-h">

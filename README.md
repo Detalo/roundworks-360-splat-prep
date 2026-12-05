@@ -18,6 +18,26 @@ The usual route is: stitch the video into an equirectangular panorama, cut it in
 
 Roundworks skips the panorama. It reads both fisheye images straight from the `.OSV`, uses the **factory lens calibration DJI stores in the file**, and turns each lens directly into undistorted pinhole views. COLMAP gets them as a **camera rig** (every view of a moment moves together), matches only views that look in similar directions, and the frames are evened out using the **ISO and shutter recorded in the file**. You paint one mask for the whole recording instead of masking every image.
 
+## What else it reads from the recording
+
+An `.OSV` stores more than the picture. For every video frame the camera records its exposure, its colour profile and its own orientation, and Roundworks uses all of it:
+
+- **Colour profile:** D-Log M or normal colours is read from the file, and D-Log M is converted with DJI's own LUT.
+- **Standing still:** the accelerometer shows when you stopped walking. Those frames add nothing and are left out, which saves COLMAP time.
+- **Pose check:** every camera position COLMAP works out is compared with the orientation the camera measured itself (they agree to about 0.2°). A frame placed wrongly is placed again or removed, and breaks in the path or a bent model are found before they turn into doubled walls in the splat.
+- **Gravity:** the finished model is turned upright, so down is down in the trainer.
+- **Keyframes:** decoding only the video's keyframes makes the Frames stage about four times faster.
+
+COLMAP's result is checked too: an implausible camera rig is solved again with the factory geometry, a model that falls apart is retried with the other mapper, a step that fails on the GPU runs again on the CPU, and doubtful points are removed before training.
+
+## Built for long sessions
+
+- **Time estimate before you start**, learned from every run on your computer, and the time left while it runs.
+- **Queue:** line up several recordings or parts of one and let them run one after another, e.g. overnight.
+- **3D view** of the camera path and point cloud; click a camera to jump to that moment in the video.
+- **Timings** per step with your hardware, to compare computers.
+- **One-click setup:** Python, FFmpeg, COLMAP and Brush are installed and checked against their published checksums; updates install from the release zip inside the app.
+
 ## How it works
 
 1. **Open** an `.OSV` file. The lens calibration stored in the file is used, so nothing has to be stitched or calibrated.
