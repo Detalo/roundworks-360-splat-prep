@@ -24,19 +24,21 @@ HISTORY = CONFIG_DIR / "timings.jsonl"
 LEARN_FROM = 5          # last runs per step whose factor counts
 MAP_EXPONENT = 1.3      # mapping grows faster than the image count
 
-# Built-in rates, seconds per unit. "cpu" rates were measured on an M1 MacBook Air (8 cores);
-# "gpu" rates are first guesses for a mid-range NVIDIA card until a run there teaches better ones.
+# Built-in rates, seconds per unit, for a computer's first run (later runs learn its own factor).
+# "cpu": M1 MacBook Air (8 cores), COLMAP without CUDA (290 images at 1600 px). "gpu": Ryzen 7 5800X + RTX 3060 12 GB,
+# COLMAP's CUDA build (two timing reports, 462 images at 2000 px).
 # Units: decode = per decoded video frame and megapixel; write/features = per output image and
-# megapixel; matching = per image pair; mapping = per image^MAP_EXPONENT; posecheck = per image.
+# megapixel; matching = per image pair; mapping = fixed + per image^MAP_EXPONENT; posecheck = per image.
 RATES = {
-    "decode": {"keyframes": {"cpu": 0.0046, "gpu": 0.0021}, "every": {"cpu": 0.0019, "gpu": 0.0008}},
-    "write": 0.0105,
+    "decode": {"keyframes": {"cpu": 0.0046, "gpu": 0.0012}, "every": {"cpu": 0.0019, "gpu": 0.0008}},
+    "write": 0.007,
     "frames_fixed": 3.0,   # decoder test, mask and view setup
     "features": {"cpu": 0.105, "gpu": 0.012},
-    "matching": {"cpu": 0.0225, "gpu": 0.0016},
-    "mapping": {"global": 0.105, "incremental": 0.32},
-    "posecheck": 0.085,
-    "other": 4.0,
+    "matching": {"cpu": 0.018, "gpu": 0.0005},
+    "mapping": {"global": {"cpu": 0.0113, "gpu": 0.0022}, "incremental": {"cpu": 0.05, "gpu": 0.009}},
+    "mapping_fixed": 3.0,
+    "posecheck": 0.045,
+    "other": 1.5,
 }
 # how far off an estimate may be, as (low, high) factors; mapping may fall back and run twice
 SPREAD = {"frames": (0.85, 1.2), "features": (0.85, 1.25), "matching": (0.8, 1.3),
@@ -190,7 +192,8 @@ def built_in(name, u) -> float:
     if name == "matching":
         return u["pairs"] * RATES["matching"][_kind(u.get("device"))]
     if name == "mapping":
-        return RATES["mapping"].get(u.get("mapper"), RATES["mapping"]["global"]) * u["images"] ** MAP_EXPONENT
+        rate = RATES["mapping"].get(u.get("mapper"), RATES["mapping"]["global"])[_kind(u.get("device"))]
+        return RATES["mapping_fixed"] + rate * u["images"] ** MAP_EXPONENT
     if name == "posecheck":
         return u["images"] * RATES["posecheck"]
     if name == "other":
@@ -220,8 +223,12 @@ def learned() -> dict:
         if run.get("machine") != me:
             continue
         for s in run.get("steps", []):
-            pred = s.get("built_in")
-            if pred and pred > 0.5 and s.get("seconds"):
+            # against today's built-in rates, so a factor stays right when the rates are tuned
+            try:
+                pred = built_in(s["step"], s)
+            except (KeyError, TypeError):
+                continue
+            if pred > 0.5 and s.get("seconds"):
                 key = (s["step"], _kind(s.get("device") or s.get("decoder")))
                 ratios.setdefault(key, []).append(s["seconds"] / pred)
     out = {}

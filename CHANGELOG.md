@@ -2,6 +2,19 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.2.0-beta.3 – pre-release
+
+Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.2.
+
+- **Better time estimates on a computer's first run.** The built-in speeds now come from measured
+  runs: an M1 MacBook Air (CPU) and a Ryzen 7 5800X with an RTX 3060 (COLMAP on the GPU). Mapping
+  was estimated up to 30 times too long before; first estimates are now within about a third of
+  the real time on both computers.
+- What a computer has already learned from its own runs stays valid when the built-in speeds
+  change.
+- The **Timings** window says how to share a report: **Copy**, then on GitHub **Issues → New
+  issue → Timing report**.
+
 ## 1.2.0-beta.2 – pre-release
 
 Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.1.
