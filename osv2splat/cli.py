@@ -39,9 +39,10 @@ def main(argv=None):
     ap.add_argument("--size", type=int, default=1600)
     ap.add_argument("--lenses", default="both", choices=["both", "front", "back"],
                     help="Use both lenses or only one (front = lens 0, middle of the preview)")
-    ap.add_argument("--colour", default="dji", choices=["dji", "normal", "dlog", "custom"],
-                    help="Colour profile: dji = D-Log M converted with DJI's LUT (default), normal = filmed with "
-                         "normal colours, dlog = keep D-Log M flat, custom = own LUT (--lut)")
+    ap.add_argument("--colour", default="auto", choices=["auto", "dji", "normal", "dlog", "custom"],
+                    help="Colour profile: auto = as the recording says (Osmo 360; default), dji = D-Log M converted "
+                         "with DJI's LUT, normal = filmed with normal colours, dlog = keep D-Log M flat, "
+                         "custom = own LUT (--lut)")
     ap.add_argument("--lut", default="", help="Own .cube LUT (implies --colour custom)")
     ap.add_argument("--mask", default="", help="Equirectangular mask PNG (white = keep)")
     ap.add_argument("--mask-bottom", type=float, default=0, help="Ignore everything more than N degrees below the horizon")
@@ -61,8 +62,18 @@ def main(argv=None):
         mask = imread(a.mask, cv2.IMREAD_GRAYSCALE)
     elif a.mask_bottom:
         mask = bottom_mask(a.mask_bottom)
+    colour = a.colour
+    if colour == "auto" and not a.lut:
+        # the Osmo 360 stores its colour profile; anything else keeps the earlier default (DJI LUT)
+        from .osv import probe
+        try:
+            prof = probe(a.osv).colour_profile
+        except ValueError:
+            prof = ""
+        colour = {"dlog": "dji", "normal": "normal"}.get(prof, "dji")
+        print(f"Colour: {colour}" + (f" (the recording says {'D-Log M' if prof == 'dlog' else 'normal colours'})" if prof else ""))
     opts = {"fps": a.fps, "start": a.start, "end": a.end or None, "preset": a.preset, "size": a.size, "lenses": a.lenses, "frame_source": a.frame_source,
-            "lut": a.lut, "colour": "custom" if a.lut else a.colour, "mapper": a.mapper, "matcher": a.matcher, "stages": a.stages.split(","),
+            "lut": a.lut, "colour": "custom" if a.lut else colour, "mapper": a.mapper, "matcher": a.matcher, "stages": a.stages.split(","),
             "trainer": a.trainer, "steps": a.steps,
             "match_exposure": not a.no_exposure, "match_lenses": not a.no_lens_match,
             "pose_check": not a.no_pose_check}

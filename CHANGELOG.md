@@ -2,6 +2,20 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.2.0-beta.9 – pre-release
+
+Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.8.
+
+- **Command line picks the colour too.** `--colour auto` (now the default) reads the colour
+  profile from an Osmo 360 recording like the app does, and falls back to the DJI LUT when the
+  file does not say.
+- **Documentation** for everything new since 1.1.0: matching and its cost, time estimates and
+  timings (and how to share them), the queue, the 3D view and the colour profile read from the
+  file ([docs/DETAILS.md](docs/DETAILS.md)); the README mentions the new tools and no longer asks
+  to pick the colour profile by hand.
+- The smoke test now also checks the pair count, the estimates and how they learn, the time
+  left, reading the colour profile and the queue's project folders.
+
 ## 1.2.0-beta.8 – pre-release
 
 Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.7.

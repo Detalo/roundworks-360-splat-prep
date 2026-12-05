@@ -187,6 +187,79 @@ with tempfile.TemporaryDirectory() as tmp:
     except ValueError:
         check("update: other zip refused", True)
 
+# 6b. image pairs, time estimates, colour profile, queue folders
+import tempfile  # noqa: E402
+
+from osv2splat import geometry as g, runqueue, timing  # noqa: E402
+from osv2splat.colmap_run import count_pairs, make_pairs  # noqa: E402
+from osv2splat.osv import colour_profile  # noqa: E402
+
+ok = True
+for lenses in ((0, 1), (0,)):
+    views = g.make_views("standard", 1600, lenses)
+    vmeta = [{"name": v.name, "lens": v.lens, "yaw": v.yaw, "pitch": v.pitch, "fov": v.fov, "size": v.size} for v in views]
+    for n in (1, 5, 30):
+        meta = {"views": vmeta, "count": n, "frames": [{"index": i} for i in range(1, n + 1)]}
+        ok = ok and count_pairs(views, n) == len(make_pairs(meta, 8))
+check("pair count matches the pair list", ok)
+
+u = {"stages": ["extract", "colmap"], "frames": 30, "images": 300, "decoded": 30, "in_mp": 29.5, "mode": "keyframes",
+     "decoder": "cpu", "out_mp": 2.56, "pairs": 3600.0, "device": "cpu", "mapper": "global", "pose_check": True}
+dark = timing.built_in("matching", {**u, "keypoints": timing.KEYPOINTS / 2})
+check("matching estimate grows with the square of keypoints",
+      abs(timing.built_in("matching", u) / dark - 4) < 1e-6)
+with tempfile.TemporaryDirectory() as tmp:
+    timing.HISTORY = Path(tmp, "timings.jsonl")
+    before = timing.estimate(u)
+    rec = timing.Recorder()
+    rec.add("features", 2 * timing.built_in("features", u), images=300, out_mp=2.56, device="cpu")
+    with open(timing.HISTORY, "w") as f:
+        f.write(json.dumps({"machine": timing.hardware()["id"], "steps": rec.steps}) + "\n")
+    after = timing.estimate(u)
+    check("estimate learns from a finished run", not before["learned"]
+          and abs((after["colmap"][0] - before["colmap"][0]) - timing.built_in("features", u) * timing.SPREAD["features"][0]) < 1e-6)
+    steps = timing.plan_steps(u)
+    live = timing.Recorder()
+    full = timing.remaining(steps, live, {"extract": 0.0, "colmap": 0.0})
+    live.add("frames", steps[0]["est"])
+    live.add("features", 3 * steps[1]["est"], images=300, out_mp=2.56, device="cpu")
+    later = timing.remaining(steps, live, {"extract": 1.0, "colmap": 0.36})
+    rest = sum(s["est"] for s in steps[2:])
+    check("time left adapts to a slow step", later > rest and full > later)
+
+
+def pb(field, value):
+    """- one protobuf field: an int (varint) or bytes (length-delimited)"""
+    def var(n):
+        out = b""
+        while True:
+            b = n & 0x7F
+            n >>= 7
+            out += bytes([b | (0x80 if n else 0)])
+            if not n:
+                return out
+    if isinstance(value, int):
+        return var(field << 3) + var(value)
+    return var(field << 3 | 2) + var(len(value)) + value
+
+
+check("colour profile: D-Log M read", colour_profile(pb(2, pb(4, pb(1, 19)))) == "dlog")
+check("colour profile: normal colours read", colour_profile(pb(2, pb(4, b""))) == "normal")
+check("colour profile: unknown value left open", colour_profile(pb(2, pb(4, pb(1, 7)))) == "")
+
+with tempfile.TemporaryDirectory() as tmp:
+    runqueue.QUEUE_FILE = Path(tmp, "queue.json")
+    runqueue.MASK_DIR = Path(tmp, "masks")
+    used = Path(tmp, "used")
+    used.mkdir()
+    (used / "project.json").write_text("{}")
+    a = runqueue.add("x.OSV", Path(tmp, "p"), {}, None, None, "a")
+    b = runqueue.add("x.OSV", Path(tmp, "p"), {}, None, None, "b")
+    c = runqueue.add("x.OSV", used, {}, None, None, "c")
+    check("queue: every entry gets its own folder",
+          [Path(e["project"]).name for e in (a, b, c)] == ["p", "p_2", "used_2"])
+    check("queue: only Frames and COLMAP", a["options"]["stages"] == ["extract", "colmap"])
+
 # 7. the server starts and answers
 env = dict(os.environ, OSV2SPLAT_NO_BROWSER="1", OSV2SPLAT_PORT="8890", PYTHONUNBUFFERED="1",
            OSV2SPLAT_NO_QUEUE="1")   # never start the user's queued runs from a test

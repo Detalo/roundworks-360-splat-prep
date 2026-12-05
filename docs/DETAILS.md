@@ -91,6 +91,8 @@ Use a full path to a new folder, an empty one, or one this tool made before (it 
   points3D.ply                      sparse point cloud for a quick look
   colmap/                           database, rig.json, pairs.txt, image_list.txt, COLMAP masks, views.json
   splat/                            trainer output (Brush saves halfway and at the end)
+  timings.txt                       how long each step of the last run took, with the computer (see Time estimates)
+  colmap/timings.json               the same with every amount, for the estimates
   project.json                      source file and options of the last run
 ```
 
@@ -159,11 +161,47 @@ For projects made before the check existed:
 ```
 
 
+## Matching
+
+**COLMAP → Matching** decides which pairs of pictures COLMAP compares to find shared points:
+
+- **Video pairs** (default): views of the same and the next frame that look in similar directions, plus the same view a few frames apart and at doubling distances (2, 4, 8, … frames). Fast, and enough for most walks. It never compares the front lens with the back lens a few frames apart, or a place you walk past twice, so those views are only loosely tied together.
+- **Every pair:** every image with every other. It finds every connection there is, but the time grows with the square of the image count *and* with the square of the keypoints per image: 918 images of a furnished room took about 70 minutes of matching on an RTX 3060, against seconds with Video pairs. The menu shows for the current settings how much longer it takes (e.g. *~36× as long*), and the note below it counts the pairs. If a splat shows ghosts or doubled objects, it is worth a try.
+
+Command line: `--matcher sequential|exhaustive`.
+
+## Time estimates and timings
+
+**Before a run**, the note under *Run these stages* estimates Frames and COLMAP for the current settings, e.g. *Frames under a minute, COLMAP 22–46 min*. It counts what the run will do (video frames to decode, images, image pairs) and multiplies by speeds measured on an M1 MacBook Air (CPU) and a Ryzen 7 5800X with an RTX 3060 (COLMAP's CUDA build). Matching assumes a textured scene of about 6,000 keypoints per image, so dark or plain scenes finish sooner than shown. Mapping is shown as a wider range because it sometimes has to run twice (another mapper or a fixed rig).
+
+**Learning:** after every finished run, each step's real time is compared with the built-in speed, per computer and per CPU/GPU. The estimate then uses the median of the last five runs. Until a computer has finished a run, the note says the estimate is rough. The runs are kept in `~/.osv2splat/timings.jsonl`; delete it to start over.
+
+**While a run goes**, the run box says when it will be done, e.g. *Running · 1 min · finishes in ~2 min (21:41)*. It starts from the estimate and adapts: a step that ran slower or faster than planned moves the rest of that stage along, matching is worked out again with the keypoints the images really have, and the running step counts its own progress more the further it is. The number counts down smoothly instead of jumping when COLMAP reports in blocks.
+
+**After a run**, **Timings** shows how long each step took, with the amounts it worked on and the computer (operating system, CPU, RAM, GPU, driver). The same text is saved as `timings.txt` in the project folder. It contains no file paths or user names. To help the built-in speeds for other computers: **Copy**, then on GitHub **Issues → New issue → Timing report**. Issues are public.
+
+## Queue
+
+**Add to queue** (next to Run) keeps the open recording, the range, the mask and all settings, and runs **Frames and COLMAP** for it after the runs before it, one at a time. Training is not part of it: Roundworks only starts the trainer and does not wait for it, so several trainers would run at the same time. Start training afterwards per project.
+
+- Every entry gets its own project folder. When the folder is already used by another entry or holds a project, `_2`, `_3`, … is appended; the message after adding says which.
+- The queue runs on the server, also with the browser tab closed. The page follows whichever run is going, with progress and time left.
+- **Queue** (at the bottom, once something is queued) lists every entry with its status and estimated time, and has **Pause**/**Resume**, **Open folder**, **Remove** and **Clear finished**.
+- Cancelling a queued run pauses the queue instead of going on with the next one.
+- The queue is kept in `~/.osv2splat/queue.json` and survives a restart of the app; a run that was going at that moment is marked *Interrupted*.
+
+## 3D view
+
+**3D** (at the bottom, once the project has a COLMAP model) shows the point cloud in its photo colours (or grey, to see the shapes) and the camera path in red, with a short line per camera for where it looked and a tick for up. The model is levelled when the camera recorded gravity.
+
+Drag to turn, Shift-drag or right-drag to move, scroll to zoom, double-click or **Reset view** to start over; arrow keys and +/− work when the view has focus. Click a camera to see its frame and time; **Show in preview** jumps there in the video. Large models are thinned to 80,000 points for the view.
+
 ## Performance notes
 
 - Without a GPU, COLMAP uses at most 4096 features per image and skips the default 2x upscaling (`first_octave 0`). About 5x faster for the same registration. With a GPU it uses 8192.
 - If a COLMAP step fails on the GPU (e.g. a card the CUDA build doesn't support), it is repeated on the CPU automatically. **Compute on → CPU only** forces the CPU from the start.
 - **Training resolution 1024 px** makes Brush about 4x faster on an M1, at the cost of fine detail.
+- **Every pair** matching grows with the square of the image count; see [Matching](#matching).
 
 ## Frame source and speed
 
@@ -178,16 +216,16 @@ The pinhole remap tables are computed on a 4-pixel grid and interpolated (identi
 
 ## Colour
 
-**Frames → Colour profile of the recording:**
+**Frames → Colour profile of the recording.** The Osmo 360 stores in every recording whether it was filmed in D-Log M or with normal colours (DJI metadata field 2.4.1: 19 for D-Log M, empty for normal colours; checked on two firmware versions). When an Osmo 360 recording is opened, the matching choice is selected and the note below says what the file was recorded with; choosing something that does not fit shows a warning. An own .cube LUT is left as it is. For other cameras and ordinary videos nothing is chosen automatically, because the same field may mean something else there.
 
 | Choice | For | What happens |
 |---|---|---|
-| D-Log M → Rec.709 (DJI LUT) | D-Log M recordings (default) | DJI's official *Osmo 360 D-Log M to Rec.709* LUT is applied. The tool downloads it from DJI once (1 MB); it is not part of this repository because DJI states no licence for passing it on. |
+| D-Log M → Rec.709 (DJI LUT) | D-Log M recordings (chosen for them automatically) | DJI's official *Osmo 360 D-Log M to Rec.709* LUT is applied. The tool downloads it from DJI once (1 MB); it is not part of this repository because DJI states no licence for passing it on. |
 | Normal colours | recordings with the normal colour profile (**recommended**) | nothing is converted |
 | D-Log M, keep flat | grading later yourself | nothing is converted |
 | Own .cube LUT | anything else | your LUT is applied |
 
-The choice also tells the brightness correction how the pixel values encode light (flat D-Log M versus finished colours). Command line: `--colour dji|normal|dlog`, or `--lut file.cube`.
+The choice also tells the brightness correction how the pixel values encode light (flat D-Log M versus finished colours). Command line: `--colour auto|dji|normal|dlog` (`auto`, the default, does the same as the app and falls back to the DJI LUT when the file does not say), or `--lut file.cube`.
 
 ## Brightness correction
 

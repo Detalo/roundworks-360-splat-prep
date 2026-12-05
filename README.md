@@ -26,6 +26,8 @@ Roundworks skips the panorama. It reads both fisheye images straight from the `.
 4. **COLMAP** works out where the camera was for every frame.
 5. **Train** in Brush or LichtFeld Studio. Roundworks can start them for you.
 
+Before you click **Run**, the app estimates how long Frames and COLMAP will take; while it runs, it shows when it will be done. **Add to queue** lines up several recordings or ranges to run one after another, e.g. overnight. Afterwards, **3D** shows the camera path and point cloud, and **Timings** how long each step took.
+
 ![After a run: 300 images from 30 frames, all placed by COLMAP, with buttons to open the project folder or start training](docs/images/result.jpg)
 
 ## Installation
@@ -47,7 +49,7 @@ The first start installs everything that is missing (Python, FFmpeg, COLMAP, Bru
 ## Tips
 
 - **1–2 frames per second** is plenty at walking speed.
-- **Film with the normal colour profile**, not D-Log M, and choose *Colour profile → Normal colours*.
+- **Film with the normal colour profile**, not D-Log M. Roundworks reads from the file which profile you used and picks the matching colour setting by itself.
 - Walk through the space while filming: positions and depth need movement.
 - Every setting has a small **i** next to it that explains what it does.
 
@@ -61,7 +63,7 @@ A project folder with the images (`images/`), the masks (`masks/`) and the COLMA
 
 - **Cameras:** DJI Osmo 360 `.OSV` files. Other 360° cameras (Insta360 `.insv`, GoPro Max) are not supported; ordinary single-lens videos work, but COLMAP has to estimate their lens, which is less exact.
 - **Systems:** macOS on Apple silicon and Windows. Intel Macs are untested, Windows less tested than macOS. Linux is not supported yet.
-- **Speed:** on a Mac, COLMAP runs on the CPU only. 30 frames × 10 views take about 3–5 minutes on an M1; long recordings take much longer. On Windows, COLMAP uses an NVIDIA GPU of the Turing generation or newer (GTX 16, RTX 20 and later); older cards fall back to the CPU.
+- **Speed:** on a Mac, COLMAP runs on the CPU only. 30 frames × 10 views take about 3–5 minutes on an M1; long recordings take much longer. The app shows an estimate for your settings before you start, and learns from every run how fast your computer is. On Windows, COLMAP uses an NVIDIA GPU of the Turing generation or newer (GTX 16, RTX 20 and later); older cards fall back to the CPU.
 - **Training on a Mac:** Brush only; LichtFeld Studio needs an NVIDIA GPU.
 - **Movement:** standing still or turning on the spot gives COLMAP no depth. Walk through the space.
 
