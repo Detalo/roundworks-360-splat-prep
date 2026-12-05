@@ -150,7 +150,7 @@ code { font: inherit; font-weight: 600; }
 .cell .txt { padding: 26px 26px 24px; }
 .cell h3 { display: flex; align-items: center; gap: 12px; font-size: var(--step-lead); letter-spacing: -0.015em; margin-bottom: 8px; }
 .cells { counter-reset: step; }
-/* Sascha wants the steps numbered; the last cell is the result, not a step */
+/* the steps are numbered; the last cell is the result, not a step */
 .cell:not(:last-child) h3::before { counter-increment: step; content: counter(step); display: inline-grid; place-items: center; flex: none; width: 1.5em; height: 1.5em; background: var(--accent); color: var(--accent-ink); font-size: 0.9em; letter-spacing: 0; }
 .cell p { line-height: 1.5; max-width: 34ch; }
 .cell .frag { margin: 0 0 0 26px; transition: transform 260ms var(--ease-out); }
@@ -187,8 +187,10 @@ code { font: inherit; font-weight: 600; }
 .tree b { font-weight: 600; }
 .tree .in1 { padding-left: 20px; } .tree .in2 { padding-left: 40px; }
 .tree span { color: #57575c; }
-.result-shot { aspect-ratio: 1450 / 207; }
-.result-shot img { width: 132.4%; max-width: none; }
+.f .meter { display: block; height: 3px; margin-top: 6px; background: #dcdcdc; }
+.f .meter i { display: block; height: 100%; width: var(--p); background: #d3302b; }
+.f .stages { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.f .run { color: #a72a21; font-weight: 600; }
 
 /* ---------- Requirements (tabs + banded rows) ---------- */
 .reqs { padding: var(--section) var(--margin) 0; }
@@ -407,7 +409,7 @@ code { font: inherit; font-weight: 600; }
   <h2 id="steps-h" data-rise>Five steps, one window</h2>
   <ol class="cells">
     <li class="cell" data-rise>
-      <div class="txt"><h3>Open</h3><p>Choose an <code>.OSV</code> file. The lens calibration stored in it is used, so nothing has to be stitched or calibrated.</p></div>
+      <div class="txt"><h3>Open</h3><p>Choose an <code>.OSV</code> file. The lens calibration stored in it is used, so nothing has to be stitched or calibrated. Several recordings go into a queue that runs them one after another.</p></div>
       <div class="frag f" data-ui>
         <span class="lbl">Recording (OSV or video)</span>
         <div class="row"><div class="field">/Users/Shared/Roundworks/Park.OSV</div><span class="browse">Browse</span></div>
@@ -435,16 +437,21 @@ code { font: inherit; font-weight: 600; }
       </div>
     </li>
     <li class="cell flip" data-rise>
-      <div class="txt"><h3>COLMAP</h3><p>Works out where the camera was for every frame. On this park walk: all 300 images placed in three minutes.</p></div>
-      <div class="frag">
-        <div class="shot result-shot"><img src="images/result.jpg" width="1920" height="207" decoding="async" alt="Run summary: frames done in 14 seconds, COLMAP done in 3 minutes, 300 of 300 images placed, 22,691 points"></div>
+      <div class="txt"><h3>COLMAP</h3><p>Works out where the camera was for every frame. You see how long it will take before you start, and when it will be done while it runs. On this park walk: three minutes.</p></div>
+      <div class="frag f" data-ui>
+        <span class="lbl">Running · 1 min · finishes in ~2 min</span>
+        <div class="stages">
+          <div><span class="ok">Frames done · 9 s</span><span class="meter" style="--p:100%"><i></i></span></div>
+          <div><span class="run">COLMAP 48 %</span><span class="meter" style="--p:48%"><i></i></span></div>
+        </div>
+        <p class="note">Estimated time: <span style="white-space:nowrap">Frames under a minute</span>, <span style="white-space:nowrap">COLMAP 2–3 min</span>.</p>
       </div>
     </li>
     <li class="cell" data-rise style="--i:1">
-      <div class="txt"><h3>Train</h3><p>Open the folder in Brush or LichtFeld Studio, or let Roundworks start the training for you.</p></div>
+      <div class="txt"><h3>Train</h3><p>Turn the camera path and point cloud in 3D to see the model is sound, then open the folder in Brush or LichtFeld Studio, or let Roundworks start the training.</p></div>
       <div class="frag f" data-ui>
         <p style="margin-bottom:14px">300 images from 30 frames · COLMAP placed 300 of 300 images (100 %), 22,691 points.</p>
-        <div class="row"><span class="pbtn">Open project folder</span><span class="pbtn red">Start training</span></div>
+        <div class="row"><span class="pbtn">3D</span><span class="pbtn">Open project folder</span><span class="pbtn red">Start training</span></div>
         <p class="note"><span class="ok">Frames done · 14 s</span> &nbsp; <span class="ok">COLMAP done · 3 min</span></p>
       </div>
     </li>
@@ -456,6 +463,7 @@ code { font: inherit; font-weight: 600; }
         <li class="in1"><b>masks</b><span>one per view</span></li>
         <li class="in1"><b>sparse</b></li>
         <li class="in2"><b>0</b><span>cameras, images, points</span></li>
+        <li class="in1"><b>timings.txt</b><span>how long each step took</span></li>
       </ul></div>
     </li>
   </ol>
@@ -497,7 +505,7 @@ code { font: inherit; font-weight: 600; }
           <li class="band"><span class="k">Camera</span><span class="v"><b>DJI Osmo 360, recording to .OSV.</b><span>Insta360 and GoPro Max are not supported. Phone and action-cam videos work, but COLMAP has to estimate their lens.</span></span></li>
           <li class="band"><span class="k">Movement</span><span class="v"><b>Walk through the space.</b><span>Standing still or turning on the spot gives COLMAP no depth.</span></span></li>
           <li class="band"><span class="k">Frames</span><span class="v"><b>1–2 frames per second is plenty at walking speed.</b><span>Every setting in the app has a small i that explains it.</span></span></li>
-          <li class="band"><span class="k">Colour</span><span class="v"><b>Film with the normal colour profile, not D-Log M.</b><span>Then choose Colour profile → Normal colours in the app.</span></span></li>
+          <li class="band"><span class="k">Colour</span><span class="v"><b>Film with the normal colour profile, not D-Log M.</b><span>The app reads the profile from the file; D-Log M is converted with DJI's LUT.</span></span></li>
         </ul>
       </div>
     </div>
