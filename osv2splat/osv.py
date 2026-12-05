@@ -49,6 +49,7 @@ class OsvInfo:
     meta_streams: list = field(default_factory=list)  # djmd tracks, one per lens
     keyframes: list = field(default_factory=list)     # keyframe times (s) of the first lens track
     kind: str = "osv"     # "osv" (two fisheye lenses) or "video" (one ordinary camera: phone, action cam)
+    colour_profile: str = ""  # "dlog" (D-Log M), "normal", or "" when the file does not say
 
     def to_dict(self):
         return asdict(self)
@@ -131,6 +132,21 @@ def parse_calibration(sample: bytes):
     return lenses
 
 
+DLOG_M = 19   # djmd 2.4.1 on the Osmo 360: 19 with D-Log M, field absent with normal colours
+
+
+def colour_profile(sample: bytes) -> str:
+    """- the colour profile the camera recorded with, from the first djmd packet
+    - tested on Osmo 360 files: D-Log M has 2.4.1 = 19, normal colours leave 2.4 empty"""
+    root = _fields(sample)
+    if not root or _sub(root, 2) is None:
+        return ""
+    vals = [v for f, t, v in _sub(_sub(root, 2), 4) or [] if f == 1 and t == 0]
+    if not vals:
+        return "normal"
+    return "dlog" if vals[0] == DLOG_M else ""   # another value: a profile we have not seen
+
+
 def _device_name(sample: bytes) -> str:
     root = _fields(sample)
     head = _sub(_sub(root, 1), 1)
@@ -173,12 +189,14 @@ def probe(path: str) -> OsvInfo:
     pix = v0.get("pix_fmt", "")
     depth = 10 if "10" in pix else 8
 
-    calib, device = [], ""
+    calib, device, profile = [], "", ""
     if meta_streams:
         sample = _first_data_sample(path, meta_streams[0])
         if sample:
             calib = parse_calibration(sample)
             device = _device_name(sample)
+            # only where the field is known to mean the colour profile
+            profile = colour_profile(sample) if "Osmo 360" in device else ""
 
     lenses = []
     calibrated = len(calib) >= 2
@@ -196,6 +214,7 @@ def probe(path: str) -> OsvInfo:
                    width=int(v0["width"]), height=int(v0["height"]),
                    codec=v0.get("codec_name", ""), bit_depth=depth,
                    lenses=lenses, device=device, calibrated=calibrated, meta_streams=meta_streams[:2],
+                   colour_profile=profile,
                    keyframes=_keyframe_times(path, vids[0]["index"]))
 
 

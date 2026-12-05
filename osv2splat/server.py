@@ -23,6 +23,7 @@ import cv2
 import numpy as np
 
 from . import __version__, geometry as g, luts, trainers
+from .colmap_run import match_estimate
 from .extract import grab_frame
 from .osv import probe
 from .pipeline import JOBS, check_options, start_job
@@ -136,6 +137,64 @@ def exposure_summary(path):
     return out
 
 
+def _in_mp(info):
+    from .extract import frame_size
+    w, h = frame_size(info)
+    return round(w * h / 1e6, 2)
+
+
+def queue_state():
+    """- the queue for the UI, each waiting entry with its time estimate (low, high seconds)"""
+    from . import runqueue, timing
+    q = runqueue.snapshot()
+    for e in q["entries"]:
+        u = e.pop("units", None)
+        e["options"] = {k: e["options"].get(k) for k in ("fps", "lenses", "preset", "matcher", "colour")}
+        if e["status"] == "waiting" and u:
+            try:
+                est = timing.estimate(u)
+                parts = [x for x in (est["frames"], est["colmap"]) if x]
+                e["estimate"] = [sum(p[0] for p in parts), sum(p[1] for p in parts)]
+            except Exception:  # noqa: BLE001 - an estimate is only a display value
+                pass
+    return q
+
+
+def _clock(sec):
+    sec = int(round(float(sec)))
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
+def estimate_run(body):
+    """- time estimate for Frames and COLMAP from the plan's amounts and the run options"""
+    from . import timing
+    return timing.estimate(estimate_units(check_options(body.get("options")), body))
+
+
+def estimate_units(o, body):
+    """- the amounts a run works on, from the UI's plan, for the time estimates"""
+    from .gpu import colmap_gpu
+    p = body.get("plan") or {}
+
+    def num(k):
+        v = p.get(k)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0 or v > 1e9:
+            raise ValueError(f"plan.{k}: not a number")
+        return float(v)
+    pairs = p.get("pairs") or {}
+    matcher = o.get("matcher") or "sequential"
+    if not isinstance(pairs.get(matcher), (int, float)):
+        raise ValueError("plan.pairs: missing")
+    use_gpu = colmap_gpu()[2] and o.get("colmap_device") != "cpu"
+    size = int(o.get("size") or 1600)
+    u = {"stages": o.get("stages") or [], "frames": num("frames"), "images": num("images"),
+         "decoded": num("decoded"), "in_mp": num("in_mp"), "mode": p.get("frame_mode"),
+         "decoder": str(body.get("decoder") or "cpu"), "out_mp": size * size / 1e6,
+         "pairs": float(pairs[matcher]), "device": "gpu" if use_gpu else "cpu",
+         "mapper": o.get("mapper") or "global", "pose_check": o.get("pose_check", True)}
+    return u
+
+
 def plan(body):
     """- which views survive the mask, and how many frames and images a run makes
     - computed on 1/15 scale lenses, fast enough to run on every change"""
@@ -151,7 +210,9 @@ def plan(body):
         return {"views": [{"name": "cam", "lens": 0, "keep": round(keep, 3), "used": bool(used),
                            "points": [[x0, y0], [x0 + bw, y0], [x0 + bw, y0 + bh], [x0, y0 + bh]]}],
                 "frames": fplan["count"], "images": fplan["count"] * used, "used": used,
-                "frame_mode": fplan["mode"], "frame_rate": fplan["rate"],
+                "pairs": match_estimate([None] * used, fplan["count"], video=True),
+                "decoded": fplan["decoded"], "in_mp": _in_mp(info),
+                "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0),
                 "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
     views = g.make_views(body.get("preset", "standard"), 256, g.lens_indices(body.get("lenses")))
     out = []
@@ -167,7 +228,9 @@ def plan(body):
     frames = fplan["count"]
     used = sum(1 for v in out if v["used"])
     return {"views": outlines, "frames": frames, "images": frames * used, "used": used,
-            "frame_mode": fplan["mode"], "frame_rate": fplan["rate"],
+            "pairs": match_estimate([v for v, o in zip(views, out) if o["used"]], frames),
+            "decoded": fplan["decoded"], "in_mp": _in_mp(info),
+            "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0),
             "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
 
 
@@ -175,6 +238,51 @@ def update_state():
     """- whether the app can restart itself after an update, and what the last update did"""
     from . import update
     return {"restartable": os.environ.get("ROUNDWORKS_CHILD") == "1", "last": update.last_result()}
+
+
+MODEL_POINTS = 80_000   # points sent to the 3D view; more only slows the browser down
+
+
+def model_3d(project):
+    """- the project's COLMAP model for the 3D view: points with colour, camera path with directions
+    - the model is levelled when the camera recorded gravity: down is +y"""
+    import struct
+    from .posecheck import frame_path
+    p = Path(project).expanduser()
+    model = p / "sparse" / "0"
+    if not (model / "points3D.bin").exists():
+        raise ValueError("This project has no COLMAP model yet.")
+    times = {}
+    try:
+        meta = json.loads((p / "colmap" / "views.json").read_text())
+        times = {f"f{f['index']:05d}": f.get("time", f["index"]) for f in meta.get("frames", [])}
+    except (OSError, ValueError, KeyError):
+        pass
+    xyz, rgb = [], []
+    with open(model / "points3D.bin", "rb") as f:
+        n = struct.unpack("<Q", f.read(8))[0]
+        for _ in range(n):
+            f.read(8)
+            xyz.append(struct.unpack("<3d", f.read(24)))
+            rgb.append(f.read(3))
+            f.read(8)
+            tl = struct.unpack("<Q", f.read(8))[0]
+            f.seek(tl * 8, 1)
+    pts = np.array(xyz, dtype=np.float32).reshape(-1, 3)
+    col = np.frombuffer(b"".join(rgb), dtype=np.uint8).reshape(-1, 3)
+    if len(pts) > MODEL_POINTS:
+        keep = np.random.default_rng(0).choice(len(pts), MODEL_POINTS, replace=False)
+        pts, col = pts[keep], col[keep]
+    keys, t, C, R = frame_path(model, times)
+    frames = []
+    for k, tt, c, r in zip(keys, t, C, R):
+        fr = {"key": k, "time": round(float(tt), 3), "c": [round(float(x), 4) for x in c]}
+        if r is not None:   # camera-to-world of the reference view: its z axis looks forward, -y is up
+            fr["f"] = [round(float(x), 4) for x in r[:, 2]]
+            fr["u"] = [round(float(x), 4) for x in -r[:, 1]]
+        frames.append(fr)
+    return {"points": np.round(pts, 3).ravel().tolist(), "colors": col.ravel().tolist(),
+            "total_points": n, "frames": frames}
 
 
 def project_state(project):
@@ -199,6 +307,12 @@ def project_state(project):
         try:
             st["report"] = json.loads(pc.read_text())
         except ValueError:
+            pass
+    tj = p / "colmap" / "timings.json"
+    if tj.exists():
+        try:
+            st["timings"] = {"text": json.loads(tj.read_text())["text"]}
+        except (ValueError, KeyError):
             pass
     pj = p / "project.json"
     if pj.exists():
@@ -330,6 +444,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not job:
                     return self._send(404, {"error": "unknown job"})
                 return self._send(200, job.snapshot(int(q.get("since", 0))))
+            if u.path == "/api/queue":
+                return self._send(200, queue_state())
             if u.path == "/api/jobs":
                 running = [j.snapshot(10**9) for j in JOBS.values() if j.state["status"] == "running"]
                 return self._send(200, {"running": running})
@@ -398,15 +514,53 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/plan":
                 info = get_info(b["path"])
                 return self._send(200, plan(check_options(b, info.duration, info.fps)))
+            if u.path == "/api/estimate":
+                return self._send(200, estimate_run(b))
             if u.path == "/api/project":
                 return self._send(200, project_state(b["project"]))
+            if u.path.startswith("/api/queue/"):
+                from . import runqueue
+                what = u.path.rsplit("/", 1)[-1]
+                if what == "add":
+                    info = get_info(b["path"])
+                    opts = check_options({**(b.get("options") or {}), "stages": runqueue.STAGES},
+                                         info.duration, info.fps)
+                    mask_png = None
+                    if b.get("mask") and decode_mask(b["mask"]) is not None:
+                        mask_png = base64.b64decode(str(b["mask"]).split(",", 1)[-1])
+                    try:
+                        units = estimate_units(opts, b) if b.get("plan") else None
+                    except (ValueError, TypeError, KeyError):
+                        units = None
+                    project = Path(str(b.get("project") or "")).expanduser()
+                    if not str(project).strip() or not project.is_absolute():
+                        raise ValueError("Choose a project folder (a full path).")
+                    start, end = opts.get("start") or 0, opts.get("end") or info.duration
+                    label = f"{Path(info.path).name} · {_clock(start)}–{_clock(end)}"
+                    runqueue.add(info.path, project, opts, mask_png, units, label)
+                elif what == "remove":
+                    runqueue.remove(str(b.get("id", "")))
+                elif what == "clear":
+                    runqueue.clear_finished()
+                elif what in ("pause", "resume"):
+                    runqueue.set_paused(what == "pause")
+                else:
+                    return self._send(404, {"error": "not found"})
+                return self._send(200, queue_state())
+            if u.path == "/api/model3d":
+                return self._send(200, model_3d(b["project"]))
             if u.path == "/api/run":
                 info = get_info(b["path"]) if b.get("path") else None
                 opts = check_options(b.get("options"), info and info.duration, info and info.fps)
                 if "extract" in opts["stages"] and not info:
                     raise ValueError("Open a recording first.")
                 mask = decode_mask(b.get("mask"))
-                job = start_job(info.path if info else "", Path(str(b.get("project") or "")).expanduser(), opts, mask)
+                try:
+                    units = estimate_units(opts, b) if b.get("plan") else None
+                except (ValueError, TypeError, KeyError):
+                    units = None   # no time left shown; the run itself does not need it
+                job = start_job(info.path if info else "", Path(str(b.get("project") or "")).expanduser(), opts, mask,
+                                units)
                 return self._send(200, {"id": job.id})
             if u.path == "/api/cancel":
                 job = JOBS.get(b.get("id", ""))
@@ -460,6 +614,11 @@ def main():
         sys.exit("No free port found.")
     url = f"http://127.0.0.1:{port}/"
     print(f"Roundworks {__version__} running at {url}  (Ctrl+C to stop)", flush=True)
+    if os.environ.get("OSV2SPLAT_NO_QUEUE") != "1":
+        from . import runqueue
+        from .pipeline import start_job as _start
+        runqueue.start_worker(JOBS, _start, get_info,
+                              lambda png: decode_mask(base64.b64encode(png).decode()))
     if os.environ.get("OSV2SPLAT_NO_BROWSER") != "1":
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:

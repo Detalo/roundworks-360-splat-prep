@@ -136,6 +136,22 @@ found = motion.gpmf_streams(nest("DEVC", nest("STRM", cori)))
 vals, scal = found.get("CORI", (np.zeros((1, 4)), np.ones(1)))
 check("GoPro orientation (CORI) read", vals.shape == (2, 4) and np.allclose(vals[0] / scal[0], q, atol=1e-4),
       str(vals))
+# frames by movement: 10 s walking straight, 10 s standing still, 5 s standing and turning 180°
+tt = np.arange(0, 25, 0.02)
+turn = np.clip((tt - 20) / 5, 0, 1) * np.pi
+walk = (tt < 10)
+acc = 1.0 + np.where(walk, 0.2 * np.sin(2 * np.pi * 2 * tt), 0.005 * np.sin(2 * np.pi * 3 * tt))
+att = motion.Attitude("test", tt, [motion.axis_angle_matrix([0, 0, a]) for a in turn], None, acc)
+moments = np.array(motion.movement_plan(att, 0, 25, 1.0, 30.0, 0.5))
+check("frames by movement: walking, standing, turning",
+      sum(moments < 10.01) in (10, 11) and sum((moments > 10.01) & (moments < 20)) == 0
+      and sum(moments >= 20) in (5, 6), str(np.round(moments, 2)))
+
+kept = motion.drop_still(att, list(np.arange(0.0, 25.0, 1.0)), 30.0)
+check("keyframes while standing still left out",
+      [k for k in kept if k < 10] == list(np.arange(0.0, 10.0, 1.0)) and not [k for k in kept if 10 < k < 20]
+      and 4 <= len([k for k in kept if k >= 20]) <= 6, str(kept))
+
 spin = motion.integrate_gyro(np.linspace(0, 1, 101), [[0, 0, np.pi / 2]] * 101)[-1]
 check("gyro integrated", np.allclose(spin, motion.axis_angle_matrix([0, 0, np.pi / 2]), atol=1e-6))
 
@@ -171,8 +187,82 @@ with tempfile.TemporaryDirectory() as tmp:
     except ValueError:
         check("update: other zip refused", True)
 
+# 6b. image pairs, time estimates, colour profile, queue folders
+import tempfile  # noqa: E402
+
+from osv2splat import geometry as g, runqueue, timing  # noqa: E402
+from osv2splat.colmap_run import count_pairs, make_pairs  # noqa: E402
+from osv2splat.osv import colour_profile  # noqa: E402
+
+ok = True
+for lenses in ((0, 1), (0,)):
+    views = g.make_views("standard", 1600, lenses)
+    vmeta = [{"name": v.name, "lens": v.lens, "yaw": v.yaw, "pitch": v.pitch, "fov": v.fov, "size": v.size} for v in views]
+    for n in (1, 5, 30):
+        meta = {"views": vmeta, "count": n, "frames": [{"index": i} for i in range(1, n + 1)]}
+        ok = ok and count_pairs(views, n) == len(make_pairs(meta, 8))
+check("pair count matches the pair list", ok)
+
+u = {"stages": ["extract", "colmap"], "frames": 30, "images": 300, "decoded": 30, "in_mp": 29.5, "mode": "keyframes",
+     "decoder": "cpu", "out_mp": 2.56, "pairs": 3600.0, "device": "cpu", "mapper": "global", "pose_check": True}
+dark = timing.built_in("matching", {**u, "keypoints": timing.KEYPOINTS / 2})
+check("matching estimate grows with the square of keypoints",
+      abs(timing.built_in("matching", u) / dark - 4) < 1e-6)
+with tempfile.TemporaryDirectory() as tmp:
+    timing.HISTORY = Path(tmp, "timings.jsonl")
+    before = timing.estimate(u)
+    rec = timing.Recorder()
+    rec.add("features", 2 * timing.built_in("features", u), images=300, out_mp=2.56, device="cpu")
+    with open(timing.HISTORY, "w") as f:
+        f.write(json.dumps({"machine": timing.hardware()["id"], "steps": rec.steps}) + "\n")
+    after = timing.estimate(u)
+    check("estimate learns from a finished run", not before["learned"]
+          and abs((after["colmap"][0] - before["colmap"][0]) - timing.built_in("features", u) * timing.SPREAD["features"][0]) < 1e-6)
+    steps = timing.plan_steps(u)
+    live = timing.Recorder()
+    full = timing.remaining(steps, live, {"extract": 0.0, "colmap": 0.0})
+    live.add("frames", steps[0]["est"])
+    live.add("features", 3 * steps[1]["est"], images=300, out_mp=2.56, device="cpu")
+    later = timing.remaining(steps, live, {"extract": 1.0, "colmap": 0.36})
+    rest = sum(s["est"] for s in steps[2:])
+    check("time left adapts to a slow step", later > rest and full > later)
+
+
+def pb(field, value):
+    """- one protobuf field: an int (varint) or bytes (length-delimited)"""
+    def var(n):
+        out = b""
+        while True:
+            b = n & 0x7F
+            n >>= 7
+            out += bytes([b | (0x80 if n else 0)])
+            if not n:
+                return out
+    if isinstance(value, int):
+        return var(field << 3) + var(value)
+    return var(field << 3 | 2) + var(len(value)) + value
+
+
+check("colour profile: D-Log M read", colour_profile(pb(2, pb(4, pb(1, 19)))) == "dlog")
+check("colour profile: normal colours read", colour_profile(pb(2, pb(4, b""))) == "normal")
+check("colour profile: unknown value left open", colour_profile(pb(2, pb(4, pb(1, 7)))) == "")
+
+with tempfile.TemporaryDirectory() as tmp:
+    runqueue.QUEUE_FILE = Path(tmp, "queue.json")
+    runqueue.MASK_DIR = Path(tmp, "masks")
+    used = Path(tmp, "used")
+    used.mkdir()
+    (used / "project.json").write_text("{}")
+    a = runqueue.add("x.OSV", Path(tmp, "p"), {}, None, None, "a")
+    b = runqueue.add("x.OSV", Path(tmp, "p"), {}, None, None, "b")
+    c = runqueue.add("x.OSV", used, {}, None, None, "c")
+    check("queue: every entry gets its own folder",
+          [Path(e["project"]).name for e in (a, b, c)] == ["p", "p_2", "used_2"])
+    check("queue: only Frames and COLMAP", a["options"]["stages"] == ["extract", "colmap"])
+
 # 7. the server starts and answers
-env = dict(os.environ, OSV2SPLAT_NO_BROWSER="1", OSV2SPLAT_PORT="8890", PYTHONUNBUFFERED="1")
+env = dict(os.environ, OSV2SPLAT_NO_BROWSER="1", OSV2SPLAT_PORT="8890", PYTHONUNBUFFERED="1",
+           OSV2SPLAT_NO_QUEUE="1")   # never start the user's queued runs from a test
 srv = subprocess.Popen([sys.executable, "-m", "osv2splat.server"], cwd=str(ROOT), env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 port = None

@@ -16,6 +16,7 @@ not fit, so data read the wrong way only switches the orientation check off.
 """
 from __future__ import annotations
 
+import functools
 import json
 import math
 import struct
@@ -34,6 +35,7 @@ class Attitude:
     t: np.ndarray
     R: list
     up: tuple | None = None   # "up" in the camera's world when it is levelled by gravity, else None
+    accel: np.ndarray | None = None   # accelerometer magnitude in g at the same times, if recorded
 
     def at(self, times):
         """- orientation at each of these times (nearest sample), None outside the recording"""
@@ -107,19 +109,29 @@ def _packets(path, stream):
 
 def _djmd(path, stream, fps):
     from .osv import _fields, _sub
-    t, R = [], []
+    t, R, acc = [], [], []
     for i, (pt, _dur, pkt) in enumerate(_packets(path, stream)):
+        q = a = None
         for f, wt, v in _sub(_sub(_fields(pkt), 3), 2) or []:
-            if f == 9 and wt == 2:
-                comp = {n: val for n, w2, val in _fields(v) or [] if w2 == 5}
+            if wt != 2 or f not in (9, 10):
+                continue
+            comp = {n: val for n, w2, val in _fields(v) or [] if w2 == 5}
+            if f == 9 and comp:
                 q = [comp.get(k, 0.0) for k in (1, 2, 3, 4)]
-                if comp and abs(np.linalg.norm(q) - 1) < 0.02:   # only real unit quaternions
-                    t.append(pt if pt == pt else i / fps)
-                    R.append(quat_matrix(q))
+            elif f == 10 and comp:
+                a = float(np.linalg.norm([comp.get(k, 0.0) for k in (2, 3, 4)]))   # accelerometer, in g
+        if q and abs(np.linalg.norm(q) - 1) < 0.02:   # only real unit quaternions
+            t.append(pt if pt == pt else i / fps)
+            R.append(quat_matrix(q))
+            acc.append(a if a is not None else np.nan)
+    acc = np.array(acc, float)
+    # an accelerometer at rest reads 1 g; anything else means the field holds something else here
+    if not len(acc) or np.isnan(acc).mean() > 0.1 or not 0.7 < float(np.nanmedian(acc)) < 1.4:
+        acc = None
     # the camera's world is levelled, z pointing down: on the Osmo 360 the accelerometer's reading at
     # rest (which points up, against gravity) lies along -z within 1.5°, and with "up" = -z the front
     # view's image "down" and the ground under the cameras come out below (checked on a walk)
-    return [Attitude("DJI camera attitude", np.array(t), R, (0.0, 0.0, -1.0))] if len(t) > 1 else []
+    return [Attitude("DJI camera attitude", np.array(t), R, (0.0, 0.0, -1.0), acc)] if len(t) > 1 else []
 
 
 def gpmf_items(buf: bytes):
@@ -199,7 +211,83 @@ def _camm(path, stream):
     return []
 
 
+WALKING_G = 0.08   # accelerometer jitter while walking: 0.15-0.3 g; standing, even while turning: under 0.05 g
+
+
+def movement_plan(att: Attitude, start, end, walk_step, turn_step, min_gap):
+    """Times to take frames at, from how the camera moved.
+    - while walking: one frame per walk_step seconds of walking
+    - standing still: none (the same spot again adds nothing), unless the camera turns
+    - turning: one frame per turn_step degrees, so neighbouring frames still overlap
+    - never closer than min_gap seconds
+    - without accelerometer data every moment counts as walking"""
+    t = att.t
+    sel = np.flatnonzero((t >= start) & (t < end))
+    if not len(sel):
+        return []
+    walking = _walking(att)
+    out = [float(t[sel[0]])]
+    last, prev, walked = sel[0], sel[0], 0.0
+    for i in sel[1:]:
+        if walking[i]:
+            walked += t[i] - t[prev]
+        prev = i
+        turned = np.degrees(np.arccos(np.clip((np.trace(att.R[i] @ att.R[last].T) - 1) / 2, -1, 1)))
+        if t[i] - t[last] >= min_gap and (walked >= walk_step or turned >= turn_step):
+            out.append(float(t[i]))
+            last, walked = i, 0.0
+    return out
+
+
+def _walking(att: Attitude):
+    """- per sample: is the person filming walking (accelerometer shaking), True everywhere without data"""
+    t = att.t
+    if att.accel is None:
+        return np.ones(len(t), bool)
+    dt = float(np.median(np.diff(t))) if len(t) > 1 else 0.02
+    half = max(1, int(round(0.25 / max(dt, 1e-3))))
+    mag = att.accel
+    return np.array([np.nanstd(mag[max(0, i - half):i + half + 1]) > WALKING_G for i in range(len(t))])
+
+
+def drop_still(att: Attitude, times, turn_step):
+    """Leave out the moments taken while standing still.
+    - times: the frames a fixed rate would take (keyframes); returns the ones to keep
+    - a moment stays if, since the last kept one, the camera walked for at least half the usual
+      gap, or turned turn_step degrees; the first one always stays"""
+    if att.accel is None or len(times) < 2:
+        return list(times)
+    walking = _walking(att)
+    gap = float(np.median(np.diff(times)))
+    def idx(x):
+        return int(np.clip(np.searchsorted(att.t, x), 0, len(att.t) - 1))
+    keep = [times[0]]
+    for x in times[1:]:
+        a, b = idx(keep[-1]), idx(x)
+        seg = slice(a, b + 1)
+        walked = float(np.sum(np.diff(att.t[seg]) * walking[a + 1:b + 1])) if b > a else 0.0
+        turned = np.degrees(np.arccos(np.clip((np.trace(att.R[b] @ att.R[a].T) - 1) / 2, -1, 1)))
+        if walked >= 0.5 * gap or turned >= turn_step:
+            keep.append(x)
+    return keep
+
+
+@functools.lru_cache(maxsize=4)
+def _cached(path, mtime, size, fps):
+    return tuple(_read(path, fps))
+
+
 def read_attitudes(path: str, fps: float) -> list:
+    """- as _read, cached per file (the app plans frames on every settings change)"""
+    import os
+    try:
+        st = os.stat(path)
+    except OSError:
+        return []
+    return list(_cached(path, st.st_mtime, st.st_size, fps))
+
+
+def _read(path: str, fps: float) -> list:
     """- every reading of the camera's orientation this file offers (some sources give two
       sign conventions; the pose check keeps the one that fits COLMAP); empty if none"""
     try:

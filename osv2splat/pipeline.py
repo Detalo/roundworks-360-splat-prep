@@ -17,7 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import trainers
+from . import __version__, timing, trainers
 from .colmap_run import run_colmap
 from .extract import Cancelled, extract
 from .osv import probe
@@ -28,7 +28,7 @@ STAGES = [("extract", "Frames"), ("colmap", "COLMAP"), ("train", "Training")]
 
 class Job:
     """- one run: stages, progress, log, cancel flag"""
-    def __init__(self, osv_path: str, project: Path, opts: dict, eq_mask: np.ndarray | None):
+    def __init__(self, osv_path: str, project: Path, opts: dict, eq_mask: np.ndarray | None, units=None):
         self.id = uuid.uuid4().hex[:8]
         self.osv_path = osv_path
         self.project = project
@@ -43,6 +43,12 @@ class Job:
             "current": None, "log": [], "error": None, "result": {}, "started": time.time(),
         }
         self.thread = threading.Thread(target=self._run, daemon=True)
+        self.rec = timing.Recorder()
+        try:
+            # the time-left display; training only starts a program, so it is not counted
+            self.plan = timing.plan_steps(units) if units else []
+        except Exception:  # noqa: BLE001 - an estimate must never stop a run
+            self.plan = []
 
     # ---- state helpers
     def _stage(self, key):
@@ -73,6 +79,13 @@ class Job:
             st["log_total"] = len(self.state["log"])
             st["stages"] = [dict(s) for s in self.state["stages"]]
             st["elapsed"] = round(time.time() - self.state["started"], 1)
+            if st["status"] == "running" and self.plan:
+                try:
+                    prog = {s["key"]: (1.0 if s["status"] == "done" else s["progress"]) for s in st["stages"]}
+                    left = timing.remaining(self.plan, self.rec, prog)
+                    st["left"] = round(left) if left is not None else None
+                except Exception:  # noqa: BLE001 - never break polling for a display value
+                    st["left"] = None
             return st
 
     def start(self):
@@ -81,6 +94,7 @@ class Job:
 
     # ---- run
     def _run(self):
+        timing.use(self.rec)
         try:
             self.project.mkdir(parents=True, exist_ok=True)
             (self.project / "colmap").mkdir(exist_ok=True)
@@ -103,14 +117,29 @@ class Job:
                     s["progress"] = 1.0
                     s["seconds"] = round(time.time() - t0)
                     self.state["result"][key] = res
+            self._save_timings(True)
             with self.lock:
                 self.state["status"] = "done"
                 self.state["current"] = None
         except Cancelled:
+            self._save_timings(False)
             self._fail("cancelled", "Cancelled.")
         except Exception as e:  # noqa: BLE001 - surface every failure to the UI
             self.log(traceback.format_exc(), verbose=True)
+            self._save_timings(False)
             self._fail("error", str(e))
+
+    def _save_timings(self, ok):
+        """- timing summary for the UI and the project; only finished runs teach the estimates"""
+        if not self.rec.steps:
+            return
+        try:
+            run = timing.save(self.project, self.rec, __version__, self.opts, ok)
+        except Exception:  # noqa: BLE001 - timings must never break a run
+            self.log(traceback.format_exc(), verbose=True)
+            return
+        with self.lock:
+            self.state["timings"] = {"text": run["text"], "steps": run["steps"]}
 
     def _fail(self, status, msg):
         with self.lock:
@@ -143,7 +172,7 @@ _start_lock = threading.Lock()
 KEEP_JOBS = 5  # finished jobs kept for the UI; each holds its mask and log
 
 CHOICES = {
-    "frame_source": ("auto", "keyframes", "every"),
+    "frame_source": ("auto", "keyframes", "every", "motion"),
     "preset": ("light", "standard", "dense"),
     "lenses": ("both", "front", "back"),
     "colour": ("dji", "normal", "dlog", "custom"),
@@ -208,7 +237,7 @@ def project_is_ours(project: Path) -> bool:
     return (project / "project.json").is_file() or (project / "colmap" / "views.json").is_file()
 
 
-def start_job(osv_path, project, opts, eq_mask):
+def start_job(osv_path, project, opts, eq_mask, units=None):
     """- start a run; refuses foreign folders and a second run at the same time"""
     project = Path(project)
     if not str(project).strip() or not project.is_absolute():
@@ -222,6 +251,6 @@ def start_job(osv_path, project, opts, eq_mask):
         done = [k for k, j in JOBS.items() if j.state["status"] != "running"]
         for k in done[:max(0, len(done) - KEEP_JOBS + 1)]:
             del JOBS[k]
-        job = Job(osv_path, project, opts, eq_mask)
+        job = Job(osv_path, project, opts, eq_mask, units)
         JOBS[job.id] = job
     return job.start()

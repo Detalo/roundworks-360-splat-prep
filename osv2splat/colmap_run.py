@@ -17,11 +17,12 @@ import sqlite3
 import struct
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
 
-from . import geometry as g
+from . import geometry as g, timing
 from .extract import MIN_FRAMES, Cancelled
 from .gpu import colmap_gpu
 from .tools import tool_env, tool_path, utf8
@@ -132,6 +133,26 @@ def make_pairs(meta, overlap=8, sep="/", unique=True):
     return sorted(pairs)
 
 
+def count_pairs(views, n, overlap=8):
+    """- how many pairs make_pairs gives for n frames, without listing them (for the time estimate)"""
+    if n < 1 or not views:
+        return 0
+    axes = np.array([v.R_rig_from_view() @ np.array([0.0, 0.0, 1.0]) for v in views])
+    near = np.degrees(np.arccos(np.clip(axes @ axes.T, -1, 1))) < 80
+    same = len(views)
+    total = n * int(np.triu(near, 1).sum()) + max(0, n - 1) * int(near.sum())
+    for d in [*range(2, overlap + 1), *(2 ** k for k in range(1, 16) if 2 ** k > overlap)]:
+        total += max(0, n - d) * same
+    return total
+
+
+def match_estimate(views, n, video=False, overlap=8):
+    """- image pairs each matching option compares; matching time grows with these"""
+    images = n * len(views)
+    fast = images * 10 if video else count_pairs(views, n, overlap)
+    return {"sequential": fast, "exhaustive": images * (images - 1) // 2}
+
+
 RIG_MIN_FRAMES = 15        # below this the rig is kept fixed; refining needs enough frames
 RIG_MAX_OFFSET = 0.5       # lens offset may be at most half the median step between frames
 RIG_MAX_ROT_DEG = 1.5      # refined view rotations may differ at most this much from the calibration
@@ -211,6 +232,19 @@ def normalise_names(db: Path) -> int:
         return n
     finally:
         con.close()
+
+
+def mean_keypoints(db: Path) -> float | None:
+    """- average keypoints per image; matching time grows with its square"""
+    try:
+        con = sqlite3.connect(str(db))
+        try:
+            v = con.execute("SELECT AVG(rows) FROM keypoints").fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    return round(float(v)) if v else None
 
 
 def count_keypoint_images(db: Path) -> int:
@@ -298,6 +332,19 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     log(gpu_note)
     _run = functools.partial(run_cmd, env=env)
     state = {"gpu": gpu}
+    t_all = time.perf_counter()
+    rec = timing.current()
+    timed = []
+
+    def took(name, t0, **units):
+        """- record a step's seconds for the timing summary and the estimates"""
+        sec = time.perf_counter() - t0
+        timed.append(sec)
+        if rec is not None:
+            rec.add(name, sec, **units)
+
+    def device():
+        return "gpu" if state["gpu"] == "1" else "cpu"
 
     def gpu_step(build, on_line=None, check=None):
         """- run a step on the GPU; if that fails, again on the CPU (unsupported or small GPUs)
@@ -374,7 +421,12 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
         if count_keypoint_images(db) == 0:
             raise RuntimeError("feature_extractor found no features in any image (see the log for COLMAP's errors)")
 
+    t0 = time.perf_counter()
+    timing.begin_step("features")
     gpu_step(feat_cmd, feat_line, feat_check)
+    kp = mean_keypoints(db)
+    took("features", t0, images=total_images, out_mp=round(size * size / 1e6, 3), size=size, device=device(),
+         keypoints=kp)
 
     # 2) rig
     # COLMAP on Windows may store image names with backslashes; rig prefixes, pair lists and the
@@ -428,7 +480,12 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
         return [colmap, "matches_importer", "--database_path", db, "--FeatureMatching.use_gpu", gpu,
                 "--match_list_path", work / "pairs.txt", "--match_type", "pairs"]
 
+    t0 = time.perf_counter()
+    timing.begin_step("matching")
     gpu_step(match_cmd, match_line)
+    n_pairs = (total_images * (total_images - 1) // 2 if matcher == "exhaustive"
+               else total_images * 10 if matcher == "video" else len(pairs))
+    took("matching", t0, pairs=n_pairs, matcher=matcher, images=total_images, device=device(), keypoints=kp)
 
     # 4) mapping
     raw = work / "sparse_raw"
@@ -462,6 +519,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     lens = "1" if video else "0"  # the Osmo's lenses are calibrated; a plain video's lens is only estimated
 
     def map_cmd(gpu):
+        mapper_state["calls"] = mapper_state.get("calls", 0) + 1
         refine = refine_state["refine"]
         for d_ in raw.iterdir():
             shutil.rmtree(d_, ignore_errors=True)
@@ -506,6 +564,8 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
         best = max(sizes, key=sizes.get)
         return best, sizes[best], len(models)
 
+    t0 = time.perf_counter()
+    timing.begin_step("mapping")
     best, reg, n_models = map_and_pick()
     check = analyze_model(best, views)
     if not rig_warning and refine_state["refine"] == "1" and (check["lens_offset_steps"] > RIG_MAX_OFFSET
@@ -516,6 +576,8 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
         stage("mapping", 0, "Solving camera poses again with a fixed rig…")
         best, reg, n_models = map_and_pick()
         check = analyze_model(best, views)
+    took("mapping", t0, images=total_images, mapper=mapper_state["mapper"], attempts=mapper_state.get("calls", 1),
+         device=device())
     if video:
         log("Camera: one lens, focal length and distortion estimated by COLMAP.")
     elif rig_warning:
@@ -530,6 +592,8 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
                    "the space and use a longer time range.")
         log("Warning: " + warning)
 
+    t0 = time.perf_counter()
+    timing.begin_step("posecheck")
     pose = PoseCheck(project, db, log, cancel)
     if opts.get("pose_check", True):
         stage("mapping", 0.99, "Checking the camera path…")
@@ -537,6 +601,8 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     else:
         log("Pose check off: the model is kept as COLMAP made it.")
     best = pose.level(best)   # down is down, when the camera recorded gravity
+    if opts.get("pose_check", True):
+        took("posecheck", t0, images=total_images)
     if pose.warning:
         warning = (warning + " " if warning else "") + pose.warning
 
@@ -558,6 +624,10 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     except RuntimeError as e:
         log(f"Skipped PLY export: {e}")
     progress(1.0, "COLMAP done")
+    if rec is not None:
+        rec.add("other", time.perf_counter() - t_all - sum(timed))
+        timing.facts(colmap=f"{(_line or 'COLMAP').split('(')[0].replace('COLMAP', '').strip() or '?'} ({'CUDA build' if _cuda else 'no CUDA'}), "
+                            f"ran on the {device().upper()}")
     if rig_warning:
         warning = rig_warning + (" " + warning if warning else "")
     return {"registered": reg, "total": total_images, "points": pts, "models": n_models,

@@ -14,13 +14,14 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from . import geometry as g
+from . import geometry as g, timing
 from .tools import imwrite, tool_path
 
 
@@ -100,23 +101,56 @@ def grab_frame(info, t, lut=None, scale=None):
     raise RuntimeError("ffmpeg could not read a frame: " + res.stderr.decode(errors="ignore")[-400:])
 
 
+TURN_STEP_360 = 30.0    # a 360° camera: every view still overlaps its neighbour frame's
+TURN_STEP_VIDEO = 15.0  # an ordinary camera sees far less, so it needs a frame sooner
+MOTION_DECODE_FPS = 10  # frames decoded per second to pick the sharpest near each wanted moment
+
+
+def movement(info):
+    """- the camera's recorded orientation, if it can drive the frame choice (else None)
+    - Auto needs the accelerometer too, to tell walking from standing"""
+    from .motion import read_attitudes
+    found = read_attitudes(info.path, info.fps)
+    return found[0] if found else None
+
+
 def frame_plan(info, opts):
-    """- how frames are taken: keyframes (times, step) or every frame, plus the expected count
-    - auto: keyframes while the wanted rate is at most the keyframe rate (~10x faster)"""
+    """- how frames are taken: keyframes (times, step), every frame, or by movement, plus the count
+    - auto: keyframes while the wanted rate is at most the keyframe rate (~10x faster), without the
+      ones taken while standing still when the recording has the camera's motion data
+    - motion: chosen by movement from every frame (slower; for very fast turns)"""
     from .osv import keyframe_interval
     start = min(max(0.0, float(opts.get("start") or 0)), info.duration)
     end = min(max(start, float(opts.get("end") or info.duration)), info.duration)
     fps = float(opts.get("fps") or 1)
     source = opts.get("frame_source") or "auto"
+    att = movement(info) if source in ("auto", "motion") else None
+    if source == "motion":
+        if att is not None:
+            from .motion import movement_plan
+            turn = TURN_STEP_360 if info.kind == "osv" else TURN_STEP_VIDEO
+            times = movement_plan(att, start, end, 1 / fps, turn, max(0.2, 0.5 / fps))
+            return {"mode": "motion", "times": times, "step": None, "count": len(times),
+                    "decoded": int((end - start) * min(info.fps, MOTION_DECODE_FPS)),
+                    "rate": round(len(times) / max(end - start, 1e-6), 3), "turn": turn,
+                    "walking": att.accel is not None}
     kfi = keyframe_interval(info)
     # relative tolerance: 23.976 fps footage has keyframes every 2.002 s, so 0.5 fps must still count
     use_kf = kfi is not None and (source == "keyframes" or (source == "auto" and fps <= 1.01 / kfi))
     if use_kf:
         step = max(1, round((1 / kfi) / fps))
         times = [t for t in info.keyframes if start - 1e-6 <= t < end][::step]
+        still = 0
+        if source == "auto" and att is not None and att.accel is not None:
+            from .motion import drop_still
+            kept = drop_still(att, times, TURN_STEP_360 if info.kind == "osv" else TURN_STEP_VIDEO)
+            still, times = len(times) - len(kept), kept
         return {"mode": "keyframes", "times": times, "step": step, "count": len(times),
-                "rate": round(1 / (kfi * step), 3)}
-    return {"mode": "every", "times": None, "step": None, "count": int(max(0.0, end - start) * fps), "rate": fps}
+                "decoded": sum(1 for t in info.keyframes if start - 1e-6 <= t < end),
+                "rate": round(1 / (kfi * step), 3), "still": still}
+    cand = max(1, int(opts.get("candidates") or 3))
+    return {"mode": "every", "times": None, "step": None, "count": int(max(0.0, end - start) * fps), "rate": fps,
+            "decoded": int(max(0.0, end - start) * min(info.fps, fps * cand))}
 
 
 @functools.lru_cache(maxsize=4)
@@ -199,17 +233,32 @@ def plan_views(info, opts, eq_mask):
 def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: threading.Event):
     """- extract the frames of one run into the project folder (layout below)
     - writes colmap/views.json and colmap/image_list.txt for the COLMAP stage"""
+    t_start = time.perf_counter()
+    timing.begin_step("frames")
     start = min(max(0.0, float(opts.get("start") or 0)), info.duration)
     end = min(max(start, float(opts.get("end") or info.duration)), info.duration)
     out_fps = float(opts["fps"])
     fplan = frame_plan(info, opts)
     kf_mode = fplan["mode"] == "keyframes"
-    if kf_mode:
+    motion_mode = fplan["mode"] == "motion"
+    if motion_mode:
+        targets = fplan["times"]
+        rate = min(info.fps, MOTION_DECODE_FPS)
+        cand = 1
+        window = min(0.2, 0.4 * max(0.2, 0.5 / out_fps))   # sharpest within this many seconds of each moment
+        expected = len(targets)
+        log(f"Frames: by movement, {expected} frames: one per {1 / out_fps:g} s of walking, one per "
+            f"{fplan['turn']:g}° of turning" + (", none while standing" if fplan["walking"] else "")
+            + f"; the sharpest within ±{window:.2f} s of each.")
+    elif kf_mode:
         kf_times = [t for t in info.keyframes if start - 1e-6 <= t < end]
-        kf_step = fplan["step"]
+        wanted = set(fplan["times"])
+        kf_keep = {i for i, t in enumerate(kf_times) if t in wanted}
         cand, rate = 1, None
         expected = fplan["count"]
-        log(f"Frames: keyframes only, {fplan['rate']:g} per second (fast; no sharpest-of choice).")
+        log(f"Frames: keyframes only, {fplan['rate']:g} per second (fast; no sharpest-of choice)."
+            + (f" Left out {fplan['still']} taken while standing still (from the camera's motion data)."
+               if fplan.get("still") else ""))
     else:
         cand = max(1, int(opts.get("candidates", 3)))
         rate = min(info.fps, out_fps * cand)
@@ -311,6 +360,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
         n = 0
         best = None
         out_idx = 0
+        j = [0]   # moment being filled (motion mode)
         buf = bytearray(fsize)
         try:
             while True:
@@ -326,12 +376,30 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
                 if got < fsize:
                     break
                 frame = np.frombuffer(buf, np.uint8).reshape(h, w, 3).copy()
+                if motion_mode:
+                    t = start + n / rate
+                    n += 1
+                    # frames past the current moment's window: hand over its sharpest, move on
+                    while j[0] < len(targets) and t > targets[j[0]] + window:
+                        if best is not None:
+                            out_idx += 1
+                            _flush(out_idx, best)
+                            best = None
+                            progress(min(0.999, out_idx / max(1, expected)), f"Frame {out_idx} of {expected}")
+                        j[0] += 1
+                    if j[0] >= len(targets):
+                        break
+                    if t >= targets[j[0]] - window:
+                        s = sharpness(frame, info, lenses)
+                        if best is None or s > best[0]:
+                            best = (s, frame, t)
+                    continue
                 # with keyframes there is nothing to choose between, so skip the sharpness score
                 s = 0.0 if kf_mode else sharpness(frame, info, lenses)
                 if kf_mode:
                     t = kf_times[n] if n < len(kf_times) else (kf_times[-1] if kf_times else start) + (n - len(kf_times) + 1)
                     n += 1
-                    if (n - 1) % kf_step:
+                    if (n - 1) not in kf_keep:
                         continue
                     out_idx += 1
                     _flush(out_idx, (s, frame, t))
@@ -356,6 +424,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             proc.wait()
         if out_idx == 0:
             raise RuntimeError("ffmpeg returned no frames. " + err[-400:])
+        decoded[0] = n
         return out_idx
 
     def _flush(idx, best):
@@ -376,6 +445,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             pending.pop(0)
         pending.append(pool.submit(write, idx, frame, tables))
 
+    decoded = [0]
     try:
         from .gpu import decoder_label, pick_decoder
         decoder = pick_decoder(info, log)
@@ -386,7 +456,8 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             if frames_meta or decoder == "cpu":
                 raise
             log(f"{decoder_label(decoder)} failed, retrying on the CPU: {e}")
-            count = run("cpu")
+            decoder = "cpu"
+            count = run(decoder)
         for p in pending:
             p.result()
     finally:
@@ -405,6 +476,14 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
     (project / "colmap" / "image_list.txt").write_text("\n".join(
         f"{m.view.name}/{m.view.name}_f{f['index']:05d}.jpg" for f in frames_meta for m in maps) + "\n")
     log(f"Wrote {count} frames × {len(maps)} views = {count * len(maps)} images.")
+    rec = timing.current()
+    if rec is not None:
+        size = maps[0].view.size
+        rec.add("frames", time.perf_counter() - t_start, decoded=decoded[0], mode=fplan["mode"],
+                decoder=decoder, images=count * len(maps), in_mp=round(w * h / 1e6, 2),
+                out_mp=round(size * size / 1e6, 3), size=size)
+        timing.facts(input=f"{info.kind.upper()} {w}×{h} decoded, {end - start:.1f} s range, "
+                           f"{count} frames × {len(maps)} views", decoder=decoder)
     corr = [f for f in frames_meta if "stops" in f]
     if corr:
         st = np.array([f["stops"][0] for f in corr])

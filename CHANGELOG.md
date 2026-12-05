@@ -2,6 +2,52 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.2.0 – 2026-12-05
+
+**Frames**
+- **No frames while standing still.** With the camera's motion data (Osmo 360), **Frame source →
+  Auto** leaves out the keyframes taken while you stood still: the same spot adds nothing, and it
+  saves COLMAP time (a 132 s walk in a park: 109 frames instead of 133). Walking and standing are
+  told apart by the accelerometer; a keyframe stays when the camera turned 30° since the last one.
+- **By movement** (new frame source, `--frame-source motion`): frames chosen from the whole video
+  by how the camera moved, the sharpest near each moment. For very fast turns; slower than
+  keyframes.
+- **Colour chosen from the recording.** The Osmo 360 stores whether it recorded in D-Log M or with
+  normal colours. **Colour** now switches to the matching choice when a recording is opened, the
+  note says what the file was recorded with and warns when the choice does not match. An own .cube
+  LUT is left as it is. On the command line, `--colour auto` (the default) does the same.
+
+**COLMAP**
+- **Matching shows its cost.** *Every pair* says for the current settings how much longer it takes
+  than *Video pairs*, with the pair counts. Its time grows with the square of the image count and
+  of the keypoints per image: 918 images of a furnished room took about 70 minutes on an RTX 3060.
+  If a splat shows ghosts or doubled objects, the note under **Matching** suggests trying it.
+
+**Time**
+- **Time estimate before Run** for Frames and COLMAP, from what the run will do and speeds
+  measured on an M1 MacBook Air and an RTX 3060. After every finished run it learns how fast this
+  computer is, step by step.
+- **Time left while a run goes:** *finishes in ~2 min (21:41)*, adapting as each step finishes.
+- **Timings** after a run: each step with its time, the amounts and the computer's hardware.
+  **Copy** to share it (on GitHub: **Issues → New issue → Timing report**); the same text is
+  saved as `timings.txt` in the project folder.
+
+**Tools**
+- **Queue.** **Add to queue** keeps the recording, range, mask and settings and runs Frames and
+  COLMAP for it after the runs before it, also with the page closed and after a restart. Every
+  entry gets its own project folder; cancelling pauses the queue.
+- **3D view** of the COLMAP model: points in their photo colours and the camera path. Drag to
+  turn, Shift-drag to move, scroll to zoom; click a camera to jump to that moment in the video.
+
+**Fixes**
+- The **Run log** button no longer turns red after every run (FFmpeg's command line contains
+  "-v error").
+
+**Documentation:** matching, time estimates and timings, the queue, the 3D view and the colour
+profile in [docs/DETAILS.md](docs/DETAILS.md); the README compares Roundworks with the usual
+panorama route and lists what it reads from the recording. The smoke test checks the pair count,
+the estimates, the time left, the colour profile and the queue's folders.
+
 ## 1.1.0 – 2026-12-03
 
 - **Pose check after COLMAP**, so no frame with a wrong pose ends up as an offset in the splat

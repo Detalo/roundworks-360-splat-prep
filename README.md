@@ -16,7 +16,39 @@ The usual route is: stitch the video into an equirectangular panorama, cut it in
 - **The panorama** is a resampled image: detail gets stretched near the poles and softened everywhere else before COLMAP ever sees it.
 - **Your exposure changes** during a walk, so the same wall comes out brighter or darker from frame to frame.
 
-Roundworks skips the panorama. It reads both fisheye images straight from the `.OSV`, uses the **factory lens calibration DJI stores in the file**, and turns each lens directly into undistorted pinhole views. COLMAP gets them as a **camera rig** (every view of a moment moves together), matches only views that look in similar directions, and the frames are evened out using the **ISO and shutter recorded in the file**. You paint one mask for the whole recording instead of masking every image.
+Roundworks skips the panorama:
+
+| | The usual route | Roundworks |
+|---|---|---|
+| **Input** | A panorama stitched in DJI Studio and exported | The `.OSV` itself: both fisheye images, nothing stitched |
+| **Lens geometry** | One imagined centre for both lenses | The **factory calibration of each lens**, stored by DJI in the file |
+| **Image quality** | Resampled twice: into the panorama, then into cube faces | Resampled once, straight from the fisheye into undistorted views |
+| **COLMAP** | Loose images, each placed on its own | A **camera rig**: every view of a moment moves together, and only views that look in similar directions are matched |
+| **Mask** | Per image, or none | **One mask** for the whole recording, in the layout Brush reads |
+| **Exposure** | Brightness jumps as the auto exposure changes | Evened out with the **ISO and shutter recorded in the file**; the back lens matched to the front |
+| **Colour** | Picked by hand | D-Log M or normal colours **read from the file** |
+| **Wrong poses** | Show up as doubled walls in the splat | Found by comparing every pose with the **camera's own orientation**, then placed again or removed |
+| **Orientation** | Whatever COLMAP chose | Levelled by **gravity**: down is down in the trainer |
+
+## What else it reads from the recording
+
+An `.OSV` stores more than the picture. For every video frame the camera records its exposure, its colour profile and its own orientation, and Roundworks uses all of it:
+
+- **Colour profile:** D-Log M or normal colours is read from the file, and D-Log M is converted with DJI's own LUT.
+- **Standing still:** the accelerometer shows when you stopped walking. Those frames add nothing and are left out, which saves COLMAP time.
+- **Pose check:** every camera position COLMAP works out is compared with the orientation the camera measured itself (they agree to about 0.2°). A frame placed wrongly is placed again or removed, and breaks in the path or a bent model are found before they turn into doubled walls in the splat.
+- **Gravity:** the finished model is turned upright, so down is down in the trainer.
+- **Keyframes:** decoding only the video's keyframes makes the Frames stage about four times faster.
+
+COLMAP's result is checked too: an implausible camera rig is solved again with the factory geometry, a model that falls apart is retried with the other mapper, a step that fails on the GPU runs again on the CPU, and doubtful points are removed before training.
+
+## Built for long sessions
+
+- **Time estimate before you start**, learned from every run on your computer, and the time left while it runs.
+- **Queue:** line up several recordings or parts of one and let them run one after another, e.g. overnight.
+- **3D view** of the camera path and point cloud; click a camera to jump to that moment in the video.
+- **Timings** per step with your hardware, to compare computers.
+- **One-click setup:** Python, FFmpeg, COLMAP and Brush are installed and checked against their published checksums; updates install from the release zip inside the app.
 
 ## How it works
 
@@ -26,7 +58,9 @@ Roundworks skips the panorama. It reads both fisheye images straight from the `.
 4. **COLMAP** works out where the camera was for every frame.
 5. **Train** in Brush or LichtFeld Studio. Roundworks can start them for you.
 
-![After a run: 300 images from 30 frames, all placed by COLMAP, with buttons to open the project folder or start training](docs/images/result.jpg)
+Before you click **Run**, the app estimates how long Frames and COLMAP will take; while it runs, it shows when it will be done. **Add to queue** lines up several recordings or ranges to run one after another, e.g. overnight. Afterwards, **3D** shows the camera path and point cloud, and **Timings** how long each step took.
+
+![After a run: 290 images from 29 frames, all placed by COLMAP in four minutes, with buttons for the pose check, the 3D view and the timings, and to open the project folder or start training](docs/images/result.jpg)
 
 ## Installation
 
@@ -47,7 +81,7 @@ The first start installs everything that is missing (Python, FFmpeg, COLMAP, Bru
 ## Tips
 
 - **1–2 frames per second** is plenty at walking speed.
-- **Film with the normal colour profile**, not D-Log M, and choose *Colour profile → Normal colours*.
+- **Film with the normal colour profile**, not D-Log M. Roundworks reads from the file which profile you used and picks the matching colour setting by itself.
 - Walk through the space while filming: positions and depth need movement.
 - Every setting has a small **i** next to it that explains what it does.
 
@@ -61,7 +95,7 @@ A project folder with the images (`images/`), the masks (`masks/`) and the COLMA
 
 - **Cameras:** DJI Osmo 360 `.OSV` files. Other 360° cameras (Insta360 `.insv`, GoPro Max) are not supported; ordinary single-lens videos work, but COLMAP has to estimate their lens, which is less exact.
 - **Systems:** macOS on Apple silicon and Windows. Intel Macs are untested, Windows less tested than macOS. Linux is not supported yet.
-- **Speed:** on a Mac, COLMAP runs on the CPU only. 30 frames × 10 views take about 3–5 minutes on an M1; long recordings take much longer. On Windows, COLMAP uses an NVIDIA GPU of the Turing generation or newer (GTX 16, RTX 20 and later); older cards fall back to the CPU.
+- **Speed:** on a Mac, COLMAP runs on the CPU only. 30 frames × 10 views take about 3–5 minutes on an M1; long recordings take much longer. The app shows an estimate for your settings before you start, and learns from every run how fast your computer is. On Windows, COLMAP uses an NVIDIA GPU of the Turing generation or newer (GTX 16, RTX 20 and later); older cards fall back to the CPU.
 - **Training on a Mac:** Brush only; LichtFeld Studio needs an NVIDIA GPU.
 - **Movement:** standing still or turning on the spot gives COLMAP no depth. Walk through the space.
 

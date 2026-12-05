@@ -17,6 +17,7 @@
   <div id="details" class="details" popover aria-label="Recording details"></div>
   <div class="bar-actions">
     <button class="btn" id="btn-open" type="button">Open…</button>
+    <button class="btn" id="btn-queue-add" type="button" disabled title="Frames and COLMAP with the current settings, after the runs before it">Add to queue</button>
     <button class="btn btn-primary" id="btn-run" type="button" disabled>Run</button>
   </div>
 </header>
@@ -109,6 +110,7 @@
             <option value="auto" selected>Auto</option>
             <option value="keyframes">Keyframes only (fast)</option>
             <option value="every">Every frame (pick the sharpest)</option>
+            <option value="motion">By movement (slower, for fast turns)</option>
           </select>
         </label>
         <p class="note" id="frame-note"></p>
@@ -167,7 +169,7 @@
             <select id="mapper"><option value="global" selected>Global (fast)</option><option value="incremental">Incremental (robust)</option></select>
           </label>
           <label class="field">Matching
-            <select id="matcher"><option value="sequential" selected>Video pairs (fast)</option><option value="exhaustive">Every pair (small sets)</option></select>
+            <select id="matcher"><option value="sequential" selected>Video pairs (fastest)</option><option value="exhaustive">Every pair (much slower)</option></select>
           </label>
           <label class="field">Compute on
             <select id="colmap-device"><option value="auto" selected>GPU if usable</option><option value="cpu">CPU only</option></select>
@@ -177,6 +179,7 @@
           <label class="check"><input type="checkbox" id="pose-check" checked> Check camera poses and points</label>
         </div>
         <p class="note" id="colmap-note"></p>
+        <p class="note" id="matcher-note"></p>
       </fieldset>
 
       <fieldset>
@@ -201,6 +204,7 @@
           <label class="check"><input type="checkbox" name="stage" value="train"> Training</label>
         </div>
         <p class="note" id="stage-note"></p>
+        <p class="note" id="time-note"></p>
       </fieldset>
 
       <details class="programs" id="programs">
@@ -242,6 +246,43 @@
       </div>
     </div>
   </div>
+  <div class="log queue" id="queue-drawer" hidden>
+    <div class="log-head">
+      <span>Queue</span>
+      <span class="report-sum" id="queue-sum"></span>
+      <button type="button" class="btn btn-quiet btn-sm" id="btn-queue-pause"></button>
+      <button type="button" class="btn btn-quiet btn-sm" id="btn-queue-clear">Clear finished</button>
+      <button type="button" class="btn btn-quiet btn-sm" id="btn-close-queue">Close</button>
+    </div>
+    <ol class="queue-list" id="queue-list" data-empty="Nothing queued. Set up a run and click Add to queue: it runs Frames and COLMAP after the runs before it, one at a time."></ol>
+  </div>
+  <div class="log model3d" id="model-drawer" hidden>
+    <div class="log-head">
+      <span id="model-title">3D model</span>
+      <span class="report-sum" id="model-sum"></span>
+      <label class="check"><input type="checkbox" id="model-colour" checked> Photo colours</label>
+      <button type="button" class="btn btn-quiet btn-sm" id="btn-model-reset">Reset view</button>
+      <button type="button" class="btn btn-quiet btn-sm" id="btn-close-model">Close</button>
+    </div>
+    <div class="model-body">
+      <canvas id="model-canvas" tabindex="0" aria-labelledby="model-title" aria-describedby="model-hint"></canvas>
+      <div class="model-pick" id="model-pick" hidden>
+        <b class="num" id="pick-key"></b><span class="num" id="pick-time"></span>
+        <button type="button" class="btn btn-sm" id="btn-pick-preview">Show in preview</button>
+      </div>
+      <p class="model-hint" id="model-hint">Drag to turn · Shift-drag to move · Scroll to zoom · Click a camera</p>
+      <p class="model-empty" id="model-empty" hidden></p>
+    </div>
+  </div>
+  <div class="log timings" id="timings-drawer" hidden>
+    <div class="log-head">
+      <span>Run timings</span>
+      <span class="report-sum">To share it: Copy, then on GitHub open Issues → New issue → Timing report.</span>
+      <button type="button" class="btn btn-quiet btn-sm" id="btn-copy-timings">Copy</button>
+      <button type="button" class="btn btn-quiet btn-sm" id="btn-close-timings">Close</button>
+    </div>
+    <pre id="timings" tabindex="0" data-empty="No timings yet. They appear here after a run."></pre>
+  </div>
   <div class="log" id="log-drawer" hidden>
     <div class="log-head">
       <span>Run log</span>
@@ -263,6 +304,9 @@
       <div class="run-actions">
         <button type="button" class="btn btn-danger btn-sm" id="btn-cancel" hidden>Cancel run</button>
         <button type="button" class="btn btn-sm btn-log" id="btn-report" hidden aria-expanded="false" aria-controls="report-drawer"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 12.5 6 7l3 3 4.5-6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="7" r="1.3" fill="currentColor"/><circle cx="9" cy="10" r="1.3" fill="currentColor"/></svg>Pose check<span class="count" id="report-count" hidden></span></button>
+        <button type="button" class="btn btn-sm btn-log" id="btn-queue" hidden aria-expanded="false" aria-controls="queue-drawer"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 4h7M2.5 8h7M2.5 12h7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="m11.5 6.5 2.5 1.5-2.5 1.5z" fill="currentColor"/></svg>Queue<span class="count" id="queue-count" hidden></span></button>
+        <button type="button" class="btn btn-sm btn-log" id="btn-model" hidden aria-expanded="false" aria-controls="model-drawer"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 1.75 13.5 4.75v6.5L8 14.25 2.5 11.25v-6.5L8 1.75ZM2.5 4.75 8 7.75l5.5-3M8 7.75v6.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>3D</button>
+        <button type="button" class="btn btn-sm btn-log" id="btn-timings" hidden aria-expanded="false" aria-controls="timings-drawer"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.75V8l2.25 1.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Timings</button>
         <button type="button" class="btn btn-sm btn-log" id="btn-log" aria-expanded="false" aria-controls="log-drawer"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 3.5h11M2.5 6.5h11M2.5 9.5h7M2.5 12.5h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Run log<span class="count" id="log-count" hidden></span></button>
       </div>
     </div>
