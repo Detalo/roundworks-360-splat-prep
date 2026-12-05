@@ -234,6 +234,19 @@ def normalise_names(db: Path) -> int:
         con.close()
 
 
+def mean_keypoints(db: Path) -> float | None:
+    """- average keypoints per image; matching time grows with its square"""
+    try:
+        con = sqlite3.connect(str(db))
+        try:
+            v = con.execute("SELECT AVG(rows) FROM keypoints").fetchone()[0]
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    return round(float(v)) if v else None
+
+
 def count_keypoint_images(db: Path) -> int:
     """- images with at least one keypoint (0 if the database is missing)"""
     if not db.exists():
@@ -410,7 +423,9 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
 
     t0 = time.perf_counter()
     gpu_step(feat_cmd, feat_line, feat_check)
-    took("features", t0, images=total_images, out_mp=round(size * size / 1e6, 3), size=size, device=device())
+    kp = mean_keypoints(db)
+    took("features", t0, images=total_images, out_mp=round(size * size / 1e6, 3), size=size, device=device(),
+         keypoints=kp)
 
     # 2) rig
     # COLMAP on Windows may store image names with backslashes; rig prefixes, pair lists and the
@@ -468,7 +483,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     gpu_step(match_cmd, match_line)
     n_pairs = (total_images * (total_images - 1) // 2 if matcher == "exhaustive"
                else total_images * 10 if matcher == "video" else len(pairs))
-    took("matching", t0, pairs=n_pairs, matcher=matcher, images=total_images, device=device())
+    took("matching", t0, pairs=n_pairs, matcher=matcher, images=total_images, device=device(), keypoints=kp)
 
     # 4) mapping
     raw = work / "sparse_raw"

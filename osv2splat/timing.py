@@ -23,6 +23,7 @@ from .tools import CONFIG_DIR, IS_MAC, IS_WIN, utf8
 HISTORY = CONFIG_DIR / "timings.jsonl"
 LEARN_FROM = 5          # last runs per step whose factor counts
 MAP_EXPONENT = 1.3      # mapping grows faster than the image count
+KEYPOINTS = 6000        # keypoints per image of a textured scene; matching time grows with their square
 
 # Built-in rates, seconds per unit, for a computer's first run (later runs learn its own factor).
 # "cpu": M1 MacBook Air (8 cores), COLMAP without CUDA (290 images at 1600 px). "gpu": Ryzen 7 5800X + RTX 3060 12 GB,
@@ -34,7 +35,7 @@ RATES = {
     "write": 0.007,
     "frames_fixed": 3.0,   # decoder test, mask and view setup
     "features": {"cpu": 0.105, "gpu": 0.012},
-    "matching": {"cpu": 0.018, "gpu": 0.0005},
+    "matching": {"cpu": 0.0173, "gpu": 0.0099},   # at KEYPOINTS per image
     "mapping": {"global": {"cpu": 0.0113, "gpu": 0.0022}, "incremental": {"cpu": 0.05, "gpu": 0.009}},
     "mapping_fixed": 3.0,
     "posecheck": 0.045,
@@ -190,7 +191,9 @@ def built_in(name, u) -> float:
     if name == "features":
         return u["images"] * u["out_mp"] * RATES["features"][_kind(u.get("device"))]
     if name == "matching":
-        return u["pairs"] * RATES["matching"][_kind(u.get("device"))]
+        # before a run the keypoints are unknown: assume a textured scene (dark or plain ones match faster)
+        kp = (u.get("keypoints") or KEYPOINTS) / KEYPOINTS
+        return u["pairs"] * RATES["matching"][_kind(u.get("device"))] * kp * kp
     if name == "mapping":
         rate = RATES["mapping"].get(u.get("mapper"), RATES["mapping"]["global"])[_kind(u.get("device"))]
         return RATES["mapping_fixed"] + rate * u["images"] ** MAP_EXPONENT
@@ -311,7 +314,8 @@ def _amount(s):
         return (f"{n(s['decoded'])} decoded ({s.get('mode', '?')}, {s.get('decoder', '?')}), "
                 f"{n(s['images'])} images written")
     if st == "features":
-        return f"{n(s['images'])} images at {s.get('size', '?')} px, {s.get('device', '?')}"
+        kp = f", {n(s['keypoints'])} keypoints each" if s.get("keypoints") else ""
+        return f"{n(s['images'])} images at {s.get('size', '?')} px{kp}, {s.get('device', '?')}"
     if st == "matching":
         return f"{n(s['pairs'])} pairs ({s.get('matcher', '?')}), {s.get('device', '?')}"
     if st == "mapping":

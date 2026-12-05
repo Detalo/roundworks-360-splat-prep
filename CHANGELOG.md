@@ -2,6 +2,17 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.2.0-beta.5 – pre-release
+
+Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.4.
+
+- **Matching estimate for real scenes.** Matching time grows with the square of the keypoints
+  per image, and the earlier GPU speed came from dark test clips with few of them: *Every pair*
+  on 918 images of a furnished room took about 70 minutes on an RTX 3060, where the estimate said
+  3–4. Estimates now assume a textured scene, so dark or plain scenes finish sooner than shown.
+- Each run stores how many keypoints its images had (also shown under *Features* in **Timings**),
+  so what a computer learns is not thrown off by dark or plain recordings.
+
 ## 1.2.0-beta.4 – pre-release
 
 Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.3.
