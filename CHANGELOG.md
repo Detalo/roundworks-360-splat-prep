@@ -2,6 +2,22 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.2.0-beta.7 – pre-release
+
+Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.6.
+
+- **3D view of the model.** The new **3D** button (once a project has a COLMAP model) shows the
+  points in their photo colours and the camera path, with a small sign per camera for where it
+  looked. Drag to turn, Shift-drag to move, scroll to zoom, double-click to reset. Click a camera
+  to see its frame and time; **Show in preview** jumps there in the video.
+- **Queue.** **Add to queue** (next to Run) keeps the current recording, range, mask and settings
+  and runs Frames and COLMAP for it after the runs before it, one at a time, also with the page
+  closed and after a restart. Every entry gets its own project folder (`_2`, `_3`, … when the
+  folder is taken). The **Queue** window shows each entry's status and estimated time, and has
+  Pause/Resume. Cancelling a queued run pauses the queue. Training stays a separate step.
+- The **Run log** button no longer turns red after every run: FFmpeg's command line contains
+  "-v error" and was counted as an error.
+
 ## 1.2.0-beta.6 – pre-release
 
 Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.5.

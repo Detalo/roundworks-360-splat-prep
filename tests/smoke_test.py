@@ -188,7 +188,8 @@ with tempfile.TemporaryDirectory() as tmp:
         check("update: other zip refused", True)
 
 # 7. the server starts and answers
-env = dict(os.environ, OSV2SPLAT_NO_BROWSER="1", OSV2SPLAT_PORT="8890", PYTHONUNBUFFERED="1")
+env = dict(os.environ, OSV2SPLAT_NO_BROWSER="1", OSV2SPLAT_PORT="8890", PYTHONUNBUFFERED="1",
+           OSV2SPLAT_NO_QUEUE="1")   # never start the user's queued runs from a test
 srv = subprocess.Popen([sys.executable, "-m", "osv2splat.server"], cwd=str(ROOT), env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 port = None

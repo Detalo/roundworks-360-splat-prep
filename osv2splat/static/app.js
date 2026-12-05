@@ -835,12 +835,14 @@ async function refreshProject() {
   const p = $("project").value.trim();
   const out = $("project-state");
   state.project = null;
-  if (!p) { out.textContent = ""; setReport(null); setTimings(null); updateNotes(); return; }
+  if (!p) { out.textContent = ""; setReport(null); setTimings(null); setModelAvailable(false); updateNotes(); return; }
   try {
     const s = await api("/api/project", { project: p });
     state.project = s;
     setReport(s.report);
     if (!(state.jobState && state.jobState.status === "running")) setTimings(s.timings || null);
+    setModelAvailable(!!s.sparse);
+    if (model.project === p) model.data = null;   // the model may have changed
     if (!s.exists) out.textContent = "New folder, created on Run.";
     else if (!s.frames) out.textContent = "Folder exists, no frames yet.";
     else {
@@ -866,6 +868,8 @@ function updateRunButton() {
   const sameFile = state.info && $("osv-path").value.trim() === state.info.path;
   const ok = o.stages.length && $("project").value.trim() && (!needsSource || sameFile) && !running && !tooFew;
   $("btn-run").disabled = !ok;
+  // the queue always extracts, so it needs the open recording, but may be filled while a run goes
+  $("btn-queue-add").disabled = !($("project").value.trim() && sameFile && !(state.plan && state.plan.frames < 3));
   $("btn-run").textContent = running ? "Running…" : "Run";
   $("btn-cancel").hidden = !running;
   if (!running) resetCancel();
@@ -947,7 +951,8 @@ function appendLog(lines, unread = true) {
   const verbose = $("log-verbose").checked;
   const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
   for (const l of lines) {
-    const error = !l.v && /error|failed|fehl/i.test(l.msg);
+    // a tool's command line ("ffmpeg -v error …", "$ colmap …") is not an error message
+    const error = !l.v && !/^(ffmpeg |\$ )/.test(l.msg) && /error|failed|fehl/i.test(l.msg);
     // messages that arrive while the log is closed are counted on its button
     if (unread && !l.v && $("log-drawer").hidden) markUnread(error);
     if (l.v && !verbose) continue;
@@ -978,6 +983,7 @@ function rebuildLog() {
 }
 function finishJob(s) {
   setTimings(s.timings || null);
+  if (s.status === "done") { model.data = null; refreshProject(); }   // new model: 3D button, fresh data
   scheduleEstimate();  // a finished run has just taught the estimate
   const res = $("result");
   const txt = $("result-text");
@@ -1289,7 +1295,7 @@ function drawReport() {
   $("report-sum").textContent = `${rep.frames.length} frames · ${placed} placed again · ${removed} removed`;
 }
 function setReportOpen(open) {
-  if (open) { setLog(false); setTimingsOpen(false); }
+  if (open) { setLog(false); setTimingsOpen(false); setModelOpen(false); setQueueOpen(false); }
   $("report-drawer").hidden = !open;
   $("btn-report").setAttribute("aria-expanded", String(open));
   if (open) drawReport();
@@ -1301,6 +1307,8 @@ $("report-dropped").addEventListener("change", drawReport);
 function setLog(open) {
   if (open && !$("report-drawer").hidden) setReportOpen(false);
   if (open && !$("timings-drawer").hidden) setTimingsOpen(false);
+  if (open && !$("model-drawer").hidden) setModelOpen(false);
+  if (open && !$("queue-drawer").hidden) setQueueOpen(false);
   $("log-drawer").hidden = !open;
   $("btn-log").setAttribute("aria-expanded", String(open));
   if (open) { $("log").scrollTop = $("log").scrollHeight; clearUnread(); }
@@ -1312,9 +1320,11 @@ addEventListener("keydown", (e) => {
   if (!$("log-drawer").hidden) setLog(false);
   if (!$("report-drawer").hidden) setReportOpen(false);
   if (!$("timings-drawer").hidden) setTimingsOpen(false);
+  if (!$("model-drawer").hidden) setModelOpen(false);
+  if (!$("queue-drawer").hidden) setQueueOpen(false);
 });
 function setTimingsOpen(open) {
-  if (open) { setLog(false); setReportOpen(false); }
+  if (open) { setLog(false); setReportOpen(false); setModelOpen(false); setQueueOpen(false); }
   $("timings-drawer").hidden = !open;
   $("btn-timings").setAttribute("aria-expanded", String(open));
 }
@@ -1324,6 +1334,354 @@ function setTimings(t) {
   if (!t) setTimingsOpen(false);
 }
 $("btn-timings").addEventListener("click", () => setTimingsOpen($("timings-drawer").hidden));
+
+/* ---------------------------------------------------------------- 3D model view */
+// - the COLMAP model of the project: points in their photo colours, the camera path, one marker per frame
+// - plain WebGL, drawn only when something changed; drag turns, shift-drag moves, scroll zooms
+// - the model is levelled when the camera recorded gravity: down is +y
+const model = { data: null, project: null, gl: null, view: null, pick: null, dirty: false };
+function setModelOpen(open) {
+  if (open) { setLog(false); setReportOpen(false); setTimingsOpen(false); setQueueOpen(false); }
+  $("model-drawer").hidden = !open;
+  $("btn-model").setAttribute("aria-expanded", String(open));
+  if (open) loadModel();
+}
+function setModelAvailable(ok) {
+  $("btn-model").hidden = !ok;
+  if (!ok) { setModelOpen(false); model.data = null; model.project = null; }
+}
+async function loadModel() {
+  const project = $("project").value.trim();
+  const empty = $("model-empty");
+  if (model.data && model.project === project) { modelRedraw(); return; }
+  empty.hidden = false; empty.textContent = "Loading the model…";
+  try {
+    model.data = await api("/api/model3d", { project });
+    model.project = project;
+  } catch (e) { empty.textContent = e.message; return; }
+  empty.hidden = true;
+  const d = model.data;
+  $("model-sum").textContent = `${nf.format(d.frames.length)} cameras · ${nf.format(d.points.length / 3)} points`
+    + (d.total_points > d.points.length / 3 ? ` of ${nf.format(d.total_points)}` : "");
+  model.pick = null; $("model-pick").hidden = true;
+  modelSetup();
+  modelReset();
+}
+function modelSetup() {
+  const cv = $("model-canvas");
+  const gl = model.gl || cv.getContext("webgl", { antialias: true });
+  if (!gl) { $("model-empty").hidden = false; $("model-empty").textContent = "This browser cannot show 3D (WebGL is off)."; return; }
+  if (!model.gl) {
+    const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); return o; };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, `attribute vec3 p; attribute vec3 c; uniform mat4 m; uniform float size;
+      varying vec3 vc; void main() { gl_Position = m * vec4(p, 1.0); gl_PointSize = size; vc = c; }`));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, `precision mediump float; varying vec3 vc; uniform float round;
+      void main() { if (round > 0.5 && length(gl_PointCoord - 0.5) > 0.5) discard; gl_FragColor = vec4(vc, 1.0); }`));
+    gl.linkProgram(prog);
+    model.gl = gl; model.prog = prog; model.bufs = {};
+  }
+  const d = model.data;
+  // points, grey when photo colours are off
+  const n = d.points.length / 3;
+  const pcol = new Float32Array(n * 3);
+  const photo = $("model-colour").checked;
+  for (let i = 0; i < n * 3; i++) pcol[i] = photo ? d.colors[i] / 255 : 0.36;
+  // the walk and a small camera sign per frame: a line forward and a tick up
+  const fr = d.frames;
+  const steps = fr.slice(1).map((f, i) => Math.hypot(f.c[0] - fr[i].c[0], f.c[1] - fr[i].c[1], f.c[2] - fr[i].c[2])).sort((a, b) => a - b);
+  const len = (steps[Math.floor(steps.length / 2)] || 1) * 0.45;
+  model.sign = len;
+  const red = [0.784, 0.216, 0.176];
+  const path = [], cams = [];
+  for (const f of fr) path.push(...f.c);
+  for (const f of fr) {
+    if (!f.f) continue;
+    cams.push(...f.c, ...f.c.map((x, k) => x + f.f[k] * len));
+    cams.push(...f.c, ...f.c.map((x, k) => x + f.u[k] * len * 0.5));
+  }
+  const buf = (name, pos, col) => {
+    const b = model.bufs[name] || (model.bufs[name] = { p: gl.createBuffer(), c: gl.createBuffer() });
+    gl.bindBuffer(gl.ARRAY_BUFFER, b.p); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, b.c); gl.bufferData(gl.ARRAY_BUFFER, col, gl.STATIC_DRAW);
+    b.n = pos.length / 3;
+  };
+  buf("points", d.points, pcol);
+  const fill = (k, rgb) => { const a = new Float32Array(k * 3); for (let i = 0; i < k; i++) a.set(rgb, i * 3); return a; };
+  buf("path", path, fill(path.length / 3, red));
+  buf("cams", cams, fill(cams.length / 3, red));
+  buf("dots", path, fill(path.length / 3, red));
+}
+function modelReset() {
+  const fr = model.data.frames;
+  if (!fr.length) return;
+  const lo = [0, 1, 2].map((k) => Math.min(...fr.map((f) => f.c[k])));
+  const hi = [0, 1, 2].map((k) => Math.max(...fr.map((f) => f.c[k])));
+  const size = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], model.sign * 8);
+  // start above and behind the walk, looking down at about 35°
+  model.view = { target: lo.map((x, k) => (x + hi[k]) / 2), dist: size * 1.5, yaw: Math.PI, pitch: 0.6 };
+  modelRedraw();
+}
+function mat4Mul(a, b) {
+  const o = new Float32Array(16);
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+    let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + j] * b[i * 4 + k]; o[i * 4 + j] = s;
+  }
+  return o;
+}
+function modelMatrix(w, h) {
+  const v = model.view;
+  // up is -y; yaw turns around it, pitch looks down from above
+  const cp = Math.cos(v.pitch), sp = Math.sin(v.pitch);
+  const eye = [v.target[0] + v.dist * cp * Math.sin(v.yaw), v.target[1] - v.dist * sp, v.target[2] + v.dist * cp * Math.cos(v.yaw)];
+  const sub = (a, b) => a.map((x, i) => x - b[i]);
+  const norm = (a) => { const l = Math.hypot(...a) || 1; return a.map((x) => x / l); };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const z = norm(sub(eye, v.target));
+  const x = norm(cross([0, -1, 0], z));
+  const y = cross(z, x);
+  const view = new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, eye), -dot(y, eye), -dot(z, eye), 1]);
+  const near = v.dist / 500, far = v.dist * 50, f = 1 / Math.tan((50 * Math.PI) / 360);
+  const proj = new Float32Array([f * h / w, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) / (near - far), -1, 0, 0, (2 * far * near) / (near - far), 0]);
+  return mat4Mul(proj, view);
+}
+function modelRedraw() {
+  if (model.dirty) return;
+  model.dirty = true;
+  requestAnimationFrame(modelDraw);
+}
+function modelDraw() {
+  model.dirty = false;
+  const gl = model.gl, cv = $("model-canvas");
+  if (!gl || !model.view || $("model-drawer").hidden) return;
+  const dpr = devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(cv.clientWidth * dpr)), h = Math.max(1, Math.round(cv.clientHeight * dpr));
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0.835, 0.843, 0.831, 1);   // --paper-sunk
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.useProgram(model.prog);
+  const m = modelMatrix(w, h);
+  model.matrix = m;
+  gl.uniformMatrix4fv(gl.getUniformLocation(model.prog, "m"), false, m);
+  const pa = gl.getAttribLocation(model.prog, "p"), ca = gl.getAttribLocation(model.prog, "c");
+  const draw = (name, mode, size, round) => {
+    const b = model.bufs[name];
+    if (!b || !b.n) return;
+    gl.bindBuffer(gl.ARRAY_BUFFER, b.p); gl.enableVertexAttribArray(pa); gl.vertexAttribPointer(pa, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, b.c); gl.enableVertexAttribArray(ca); gl.vertexAttribPointer(ca, 3, gl.FLOAT, false, 0, 0);
+    gl.uniform1f(gl.getUniformLocation(model.prog, "size"), size * dpr);
+    gl.uniform1f(gl.getUniformLocation(model.prog, "round"), round ? 1 : 0);
+    gl.drawArrays(mode, 0, b.n);
+  };
+  draw("points", gl.POINTS, 2, false);
+  draw("path", gl.LINE_STRIP, 1, false);
+  draw("cams", gl.LINES, 1, false);
+  draw("dots", gl.POINTS, 6, true);
+  if (model.pick != null) {
+    const f = model.data.frames[model.pick];
+    const b = model.bufs.sel || (model.bufs.sel = { p: gl.createBuffer(), c: gl.createBuffer() });
+    gl.bindBuffer(gl.ARRAY_BUFFER, b.p); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(f.c), gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, b.c); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0.11, 0.114, 0.122]), gl.DYNAMIC_DRAW);
+    b.n = 1;
+    gl.disable(gl.DEPTH_TEST);
+    draw("sel", gl.POINTS, 11, true);
+  }
+}
+function modelScreen(c) {
+  const m = model.matrix, cv = $("model-canvas");
+  const x = m[0] * c[0] + m[4] * c[1] + m[8] * c[2] + m[12], y = m[1] * c[0] + m[5] * c[1] + m[9] * c[2] + m[13];
+  const wv = m[3] * c[0] + m[7] * c[1] + m[11] * c[2] + m[15];
+  if (wv <= 0) return null;
+  return [(x / wv + 1) / 2 * cv.clientWidth, (1 - y / wv) / 2 * cv.clientHeight];
+}
+function modelPickAt(px, py) {
+  let best = null, bd = 12;
+  model.data.frames.forEach((f, i) => {
+    const s = modelScreen(f.c);
+    if (!s) return;
+    const d = Math.hypot(s[0] - px, s[1] - py);
+    if (d < bd) { bd = d; best = i; }
+  });
+  model.pick = best;
+  const box = $("model-pick");
+  if (best == null) box.hidden = true;
+  else {
+    const f = model.data.frames[best];
+    $("pick-key").textContent = `Frame ${Number(f.key.slice(1))}`;
+    $("pick-time").textContent = fmtTime(f.time, 1);
+    box.hidden = false;
+  }
+  modelRedraw();
+}
+{
+  const cv = $("model-canvas");
+  let drag = null;
+  cv.addEventListener("pointerdown", (e) => {
+    if (!model.view) return;
+    drag = { x: e.clientX, y: e.clientY, moved: false, pan: e.shiftKey || e.button === 2 };
+    cv.setPointerCapture(e.pointerId);
+    cv.classList.add("dragging");
+  });
+  cv.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true;
+    drag.x = e.clientX; drag.y = e.clientY;
+    const v = model.view;
+    if (drag.pan) {
+      // move the target in the screen plane, scaled so the model follows the pointer
+      const k = (v.dist * 0.93) / cv.clientHeight;
+      const cy = Math.cos(v.yaw), sy = Math.sin(v.yaw), sp = Math.sin(v.pitch), cp = Math.cos(v.pitch);
+      const right = [cy, 0, -sy], up = [-sy * sp, -cp, -cy * sp];
+      v.target = v.target.map((t, i) => t - right[i] * dx * k + up[i] * dy * k);
+    } else {
+      v.yaw -= dx * 0.008;
+      v.pitch = Math.max(-1.45, Math.min(1.45, v.pitch + dy * 0.008));
+    }
+    modelRedraw();
+  });
+  const end = (e) => {
+    if (!drag) return;
+    cv.classList.remove("dragging");
+    if (!drag.moved) { const r = cv.getBoundingClientRect(); modelPickAt(e.clientX - r.left, e.clientY - r.top); }
+    drag = null;
+  };
+  cv.addEventListener("pointerup", end);
+  cv.addEventListener("pointercancel", () => { drag = null; cv.classList.remove("dragging"); });
+  cv.addEventListener("contextmenu", (e) => e.preventDefault());
+  cv.addEventListener("wheel", (e) => {
+    if (!model.view) return;
+    e.preventDefault();
+    model.view.dist *= Math.exp(e.deltaY * 0.0015);
+    modelRedraw();
+  }, { passive: false });
+  cv.addEventListener("dblclick", modelReset);
+  cv.addEventListener("keydown", (e) => {
+    const v = model.view;
+    if (!v) return;
+    const turn = { ArrowLeft: [0.1, 0], ArrowRight: [-0.1, 0], ArrowUp: [0, -0.08], ArrowDown: [0, 0.08] }[e.key];
+    if (turn) { v.yaw += turn[0]; v.pitch = Math.max(-1.45, Math.min(1.45, v.pitch + turn[1])); }
+    else if (e.key === "+" || e.key === "=") v.dist /= 1.2;
+    else if (e.key === "-") v.dist *= 1.2;
+    else return;
+    e.preventDefault();
+    modelRedraw();
+  });
+  new ResizeObserver(() => modelRedraw()).observe(cv);
+}
+$("btn-model").addEventListener("click", () => setModelOpen($("model-drawer").hidden));
+
+/* ---------------------------------------------------------------- queue */
+// - runs (Frames + COLMAP) that start one after another on the server, also with the page closed
+// - the page follows whichever run is going, also one the queue started
+let queueState = { entries: [], paused: false };
+function setQueueOpen(open) {
+  if (open) { setLog(false); setReportOpen(false); setTimingsOpen(false); setModelOpen(false); }
+  $("queue-drawer").hidden = !open;
+  $("btn-queue").setAttribute("aria-expanded", String(open));
+}
+function renderQueue() {
+  const q = queueState;
+  const active = q.entries.filter((e) => e.status === "waiting" || e.status === "running");
+  $("btn-queue").hidden = !q.entries.length && $("queue-drawer").hidden;
+  $("queue-count").hidden = !active.length;
+  $("queue-count").textContent = active.length;
+  const waiting = q.entries.filter((e) => e.status === "waiting");
+  const lo = waiting.reduce((a, e) => a + (e.estimate ? e.estimate[0] : 0), 0);
+  const hi = waiting.reduce((a, e) => a + (e.estimate ? e.estimate[1] : 0), 0);
+  const done = q.entries.filter((e) => e.status === "done").length;
+  $("queue-sum").textContent = !q.entries.length ? "" : [q.paused ? "Paused" : "",
+    waiting.length ? `${waiting.length} waiting` + (hi ? `, about ${fmtSpan([lo, hi])}` : "") : "",
+    done ? `${done} done` : ""].filter(Boolean).join(" · ");
+  $("btn-queue-pause").textContent = q.paused ? "Resume" : "Pause";
+  $("btn-queue-pause").hidden = !q.paused && !active.length;
+  $("btn-queue-clear").hidden = !q.entries.some((e) => e.status !== "waiting" && e.status !== "running");
+  const list = $("queue-list");
+  list.replaceChildren();
+  for (const e of q.entries) {
+    const li = document.createElement("li");
+    li.dataset.status = e.status;
+    const word = { waiting: "Waiting", running: "Running", done: "Done", error: "Failed", cancelled: "Cancelled", interrupted: "Interrupted" }[e.status] || e.status;
+    const st = document.createElement("span"); st.className = "q-status"; st.textContent = word;
+    const main = document.createElement("div"); main.className = "q-main";
+    const lab = document.createElement("div"); lab.className = "q-label"; lab.textContent = e.label;
+    const o = e.options || {};
+    const sub = document.createElement("div"); sub.className = "q-sub";
+    sub.textContent = [`${o.fps} fps`, o.lenses === "both" ? "both lenses" : `${o.lenses} lens`, o.preset,
+      o.matcher === "exhaustive" ? "every pair" : "video pairs", e.project].filter(Boolean).join(" · ");
+    sub.title = e.project;
+    main.append(lab, sub);
+    const tm = document.createElement("span"); tm.className = "q-time num";
+    tm.textContent = e.status === "waiting" && e.estimate ? `about ${fmtSpan(e.estimate)}`
+      : e.seconds != null ? fmtDuration(e.seconds) : "";
+    const act = document.createElement("span");
+    if (e.status === "done") {
+      const b = document.createElement("button"); b.type = "button"; b.className = "btn btn-quiet btn-sm"; b.textContent = "Open folder";
+      b.addEventListener("click", () => api("/api/open", { path: e.project }).catch((err) => toast(err.message)));
+      act.append(b);
+    }
+    if (e.status !== "running") {
+      const b = document.createElement("button"); b.type = "button"; b.className = "btn btn-quiet btn-sm"; b.textContent = "Remove";
+      b.setAttribute("aria-label", `Remove ${e.label} from the queue`);
+      b.addEventListener("click", () => queueCall("remove", { id: e.id }));
+      act.append(b);
+    }
+    li.append(st, main, tm, act);
+    if (e.message && e.status !== "done") { const m = document.createElement("div"); m.className = "q-msg"; m.textContent = e.message; li.append(m); }
+    list.append(li);
+  }
+}
+async function queueCall(what, body = {}) {
+  try { queueState = await api(`/api/queue/${what}`, body); renderQueue(); }
+  catch (e) { toast(e.message); }
+}
+async function queueRefresh() {
+  try { queueState = await api("/api/queue"); } catch (e) { return; }
+  renderQueue();
+  // follow a run the queue started
+  const run = queueState.entries.find((e) => e.status === "running" && e.job);
+  if (run && (!state.job || state.job.id !== run.job)) {
+    state.job = { id: run.job, since: 0 };
+    state.log = [];
+    shownLeft = null;
+    $("result").hidden = true;
+    setTimings(null);
+    poll();
+  }
+}
+setInterval(() => { if (!document.hidden) queueRefresh(); }, 3000);
+$("btn-queue").addEventListener("click", () => setQueueOpen($("queue-drawer").hidden));
+$("btn-close-queue").addEventListener("click", () => { setQueueOpen(false); $("btn-queue").focus(); });
+$("btn-queue-pause").addEventListener("click", () => queueCall(queueState.paused ? "resume" : "pause"));
+$("btn-queue-clear").addEventListener("click", () => queueCall("clear"));
+$("btn-queue-add").addEventListener("click", async () => {
+  const o = readOptions();
+  if (isNaN(o.start) || isNaN(o.end)) { toast("Start and end must be times like 1:20 or seconds."); return; }
+  if (!$("project").value.trim()) { toast("Choose a project folder first."); return; }
+  try {
+    queueState = await api("/api/queue/add", {
+      path: state.info.path, project: $("project").value.trim(), options: o, mask: maskDataURL(),
+      decoder: state.info.decoder, plan: planAmounts(),
+    });
+    const e = queueState.entries[queueState.entries.length - 1];
+    renderQueue();
+    toast(`Queued: ${e.label}` + (e.project !== $("project").value.trim() ? ` → ${e.project.split(/[\\/]/).pop()}` : ""));
+  } catch (err) { toast(err.message); }
+});
+$("btn-close-model").addEventListener("click", () => { setModelOpen(false); $("btn-model").focus(); });
+$("btn-model-reset").addEventListener("click", modelReset);
+$("model-colour").addEventListener("change", () => { if (model.data && model.gl) { modelSetup(); modelRedraw(); } });
+$("btn-pick-preview").addEventListener("click", () => {
+  const f = model.pick != null && model.data.frames[model.pick];
+  if (!f || !state.info) return;
+  const tr = $("time");
+  tr.value = Math.min(f.time, state.info.duration);
+  tr.dispatchEvent(new Event("input"));
+  setModelOpen(false);
+});
 $("btn-close-timings").addEventListener("click", () => { setTimingsOpen(false); $("btn-timings").focus(); });
 $("btn-copy-timings").addEventListener("click", () => {
   navigator.clipboard.writeText($("timings").textContent).then(() => toast("Timings copied."), () => toast("Could not copy."));
@@ -1702,6 +2060,7 @@ function announceUpdate(st) {
   if (!state.info && $("project").value) refreshProject();
   updateNotes();
   updateRunButton();
+  queueRefresh();
   // reattach to a run that is still going (page reload)
   const jobs = await api("/api/jobs").catch(() => ({ running: [] }));
   if (jobs.running.length) {

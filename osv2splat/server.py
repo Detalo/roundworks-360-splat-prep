@@ -143,6 +143,28 @@ def _in_mp(info):
     return round(w * h / 1e6, 2)
 
 
+def queue_state():
+    """- the queue for the UI, each waiting entry with its time estimate (low, high seconds)"""
+    from . import runqueue, timing
+    q = runqueue.snapshot()
+    for e in q["entries"]:
+        u = e.pop("units", None)
+        e["options"] = {k: e["options"].get(k) for k in ("fps", "lenses", "preset", "matcher", "colour")}
+        if e["status"] == "waiting" and u:
+            try:
+                est = timing.estimate(u)
+                parts = [x for x in (est["frames"], est["colmap"]) if x]
+                e["estimate"] = [sum(p[0] for p in parts), sum(p[1] for p in parts)]
+            except Exception:  # noqa: BLE001 - an estimate is only a display value
+                pass
+    return q
+
+
+def _clock(sec):
+    sec = int(round(float(sec)))
+    return f"{sec // 60}:{sec % 60:02d}"
+
+
 def estimate_run(body):
     """- time estimate for Frames and COLMAP from the plan's amounts and the run options"""
     from . import timing
@@ -216,6 +238,51 @@ def update_state():
     """- whether the app can restart itself after an update, and what the last update did"""
     from . import update
     return {"restartable": os.environ.get("ROUNDWORKS_CHILD") == "1", "last": update.last_result()}
+
+
+MODEL_POINTS = 80_000   # points sent to the 3D view; more only slows the browser down
+
+
+def model_3d(project):
+    """- the project's COLMAP model for the 3D view: points with colour, camera path with directions
+    - the model is levelled when the camera recorded gravity: down is +y"""
+    import struct
+    from .posecheck import frame_path
+    p = Path(project).expanduser()
+    model = p / "sparse" / "0"
+    if not (model / "points3D.bin").exists():
+        raise ValueError("This project has no COLMAP model yet.")
+    times = {}
+    try:
+        meta = json.loads((p / "colmap" / "views.json").read_text())
+        times = {f"f{f['index']:05d}": f.get("time", f["index"]) for f in meta.get("frames", [])}
+    except (OSError, ValueError, KeyError):
+        pass
+    xyz, rgb = [], []
+    with open(model / "points3D.bin", "rb") as f:
+        n = struct.unpack("<Q", f.read(8))[0]
+        for _ in range(n):
+            f.read(8)
+            xyz.append(struct.unpack("<3d", f.read(24)))
+            rgb.append(f.read(3))
+            f.read(8)
+            tl = struct.unpack("<Q", f.read(8))[0]
+            f.seek(tl * 8, 1)
+    pts = np.array(xyz, dtype=np.float32).reshape(-1, 3)
+    col = np.frombuffer(b"".join(rgb), dtype=np.uint8).reshape(-1, 3)
+    if len(pts) > MODEL_POINTS:
+        keep = np.random.default_rng(0).choice(len(pts), MODEL_POINTS, replace=False)
+        pts, col = pts[keep], col[keep]
+    keys, t, C, R = frame_path(model, times)
+    frames = []
+    for k, tt, c, r in zip(keys, t, C, R):
+        fr = {"key": k, "time": round(float(tt), 3), "c": [round(float(x), 4) for x in c]}
+        if r is not None:   # camera-to-world of the reference view: its z axis looks forward, -y is up
+            fr["f"] = [round(float(x), 4) for x in r[:, 2]]
+            fr["u"] = [round(float(x), 4) for x in -r[:, 1]]
+        frames.append(fr)
+    return {"points": np.round(pts, 3).ravel().tolist(), "colors": col.ravel().tolist(),
+            "total_points": n, "frames": frames}
 
 
 def project_state(project):
@@ -377,6 +444,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not job:
                     return self._send(404, {"error": "unknown job"})
                 return self._send(200, job.snapshot(int(q.get("since", 0))))
+            if u.path == "/api/queue":
+                return self._send(200, queue_state())
             if u.path == "/api/jobs":
                 running = [j.snapshot(10**9) for j in JOBS.values() if j.state["status"] == "running"]
                 return self._send(200, {"running": running})
@@ -449,6 +518,37 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, estimate_run(b))
             if u.path == "/api/project":
                 return self._send(200, project_state(b["project"]))
+            if u.path.startswith("/api/queue/"):
+                from . import runqueue
+                what = u.path.rsplit("/", 1)[-1]
+                if what == "add":
+                    info = get_info(b["path"])
+                    opts = check_options({**(b.get("options") or {}), "stages": runqueue.STAGES},
+                                         info.duration, info.fps)
+                    mask_png = None
+                    if b.get("mask") and decode_mask(b["mask"]) is not None:
+                        mask_png = base64.b64decode(str(b["mask"]).split(",", 1)[-1])
+                    try:
+                        units = estimate_units(opts, b) if b.get("plan") else None
+                    except (ValueError, TypeError, KeyError):
+                        units = None
+                    project = Path(str(b.get("project") or "")).expanduser()
+                    if not str(project).strip() or not project.is_absolute():
+                        raise ValueError("Choose a project folder (a full path).")
+                    start, end = opts.get("start") or 0, opts.get("end") or info.duration
+                    label = f"{Path(info.path).name} · {_clock(start)}–{_clock(end)}"
+                    runqueue.add(info.path, project, opts, mask_png, units, label)
+                elif what == "remove":
+                    runqueue.remove(str(b.get("id", "")))
+                elif what == "clear":
+                    runqueue.clear_finished()
+                elif what in ("pause", "resume"):
+                    runqueue.set_paused(what == "pause")
+                else:
+                    return self._send(404, {"error": "not found"})
+                return self._send(200, queue_state())
+            if u.path == "/api/model3d":
+                return self._send(200, model_3d(b["project"]))
             if u.path == "/api/run":
                 info = get_info(b["path"]) if b.get("path") else None
                 opts = check_options(b.get("options"), info and info.duration, info and info.fps)
@@ -514,6 +614,11 @@ def main():
         sys.exit("No free port found.")
     url = f"http://127.0.0.1:{port}/"
     print(f"Roundworks {__version__} running at {url}  (Ctrl+C to stop)", flush=True)
+    if os.environ.get("OSV2SPLAT_NO_QUEUE") != "1":
+        from . import runqueue
+        from .pipeline import start_job as _start
+        runqueue.start_worker(JOBS, _start, get_info,
+                              lambda png: decode_mask(base64.b64encode(png).decode()))
     if os.environ.get("OSV2SPLAT_NO_BROWSER") != "1":
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     try:
