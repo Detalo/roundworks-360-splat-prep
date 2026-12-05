@@ -38,9 +38,10 @@ def say(msg=""):
     print(msg, flush=True)
 
 
-def latest_assets(repo):
-    """- (tag, files) of a repository's latest GitHub release"""
-    req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/latest",
+def latest_assets(repo, tag=None):
+    """- (tag, files) of a GitHub release: the given tag, else the latest"""
+    where = f"tags/{tag}" if tag else "latest"
+    req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/{where}",
                                  headers={"User-Agent": UA, "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         data = json.load(r)
@@ -189,12 +190,13 @@ def plan():
                 steps.append(dict(key="ffmpeg", label="FFmpeg", action="manual",
                                   detail=HOMEBREW_HINT + "\n    then:  brew install ffmpeg"))
         if missing["colmap"]:
-            if b:
-                steps.append(dict(key="colmap", label="COLMAP", action="brew install colmap",
-                                  run=lambda: subprocess.run([b, "install", "colmap"], check=True)))
-            elif platform.machine() == "arm64":
+            if platform.machine() == "arm64":
+                # COLMAP's own build in the tested version; Homebrew would install whatever is newest
                 steps.append(_github("colmap", "COLMAP", "colmap/colmap", lambda a: pick(a, r"colmap-arm64-macos\.zip"),
                                      TOOLS_DIR / "colmap", ["colmap"]))
+            elif b:
+                steps.append(dict(key="colmap", label="COLMAP", action="brew install colmap",
+                                  run=lambda: subprocess.run([b, "install", "colmap"], check=True)))
             else:
                 steps.append(dict(key="colmap", label="COLMAP", action="manual",
                                   detail=HOMEBREW_HINT + "\n    then:  brew install colmap"))
@@ -249,10 +251,13 @@ HOMEBREW_HINT = ("Homebrew is not installed (it needs your password, so it is no
 
 
 def _github(key, label, repo, chooser, dest, exe_names, also=None):
-    """- step that downloads, checks and unpacks a program from a GitHub release"""
+    """- step that downloads, checks and unpacks a program from a GitHub release
+    - COLMAP and Brush: the release this Roundworks was tested with (versions.TESTED), else the latest"""
+    from .versions import TESTED
     step = dict(key=key, label=label, action="download", repo=repo)
+    pinned = TESTED.get(key, (None, None))[1]
     try:
-        tag, assets = latest_assets(repo)
+        tag, assets = latest_assets(repo, pinned)
         asset = chooser(assets)
     except OSError as e:
         step.update(action="manual", detail=f"could not reach GitHub ({e}). Check the internet connection.")
@@ -262,6 +267,7 @@ def _github(key, label, repo, chooser, dest, exe_names, also=None):
         return step
     sha = expected_sha256(asset)
     step["detail"] = (f"{asset['name']} ({asset['size'] >> 20} MB, {repo} {tag}, "
+                      + ("tested version, " if pinned else "")
                       + ("SHA-256 checked)" if sha else "no published checksum)"))
 
     def run():

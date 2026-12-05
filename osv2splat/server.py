@@ -429,6 +429,9 @@ class Handler(BaseHTTPRequestHandler):
                                         "update": update_state(),
                                         "presets": {k: {"views": len(v["dirs"]) * 2,
                                                         "fov": v["fov"]} for k, v in g.PRESETS.items()}})
+            if u.path == "/api/versions":
+                from . import versions
+                return self._send(200, versions.report())
             if u.path == "/api/frame":
                 data = preview_jpeg(q["path"], float(q.get("t", 0)), q.get("lut"))
                 return self._send(200, data, "image/jpeg")

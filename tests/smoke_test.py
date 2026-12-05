@@ -204,6 +204,10 @@ for lenses in ((0, 1), (0,)):
 check("pair count matches the pair list", ok)
 from osv2splat.colmap_run import match_estimate  # noqa: E402
 est = match_estimate(views, 30)
+from osv2splat import versions  # noqa: E402
+check("versions: newer ones are told apart",
+      versions.newer("4.3", "4.2.1") and versions.newer("0.10.0", "0.9.9") and not versions.newer("4.2.1", "4.2.1")
+      and not versions.newer("4.2", "4.2.0"))
 check("loop search lies between video pairs and every pair",
       est["sequential"] < est["loop"] <= est["exhaustive"])
 

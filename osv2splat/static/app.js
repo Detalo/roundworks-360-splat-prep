@@ -1039,11 +1039,31 @@ function renderTools() {
     const optional = key === "brush" || key === "lichtfeld";
     st.className = "state" + (!t.found && !optional ? " missing" : "");
     st.textContent = t.found ? (t.version ? t.version.replace(/\(.*$/, "").trim() : "found") : optional ? "not found (optional)" : "missing";
+    // installed against tested version, and a newer release when there is one (shown, never installed)
+    const v = state.versions && state.versions[key];
+    let ver = null;
+    if (t.found && v && v.tested) {
+      ver = document.createElement("span");
+      ver.className = "ver";
+      const inst = v.installed || "?";
+      ver.append(v.untested ? `${inst}, tested with ${v.tested}` : `${inst}, tested`);
+      if (v.newer_available) {
+        ver.append(" · ");
+        const a = document.createElement("a");
+        a.href = v.releases; a.target = "_blank"; a.rel = "noopener";
+        a.textContent = `${v.latest} available`;
+        a.title = "Newer than the version Roundworks was tested with. Roundworks installs the tested one; a newer one may work, or may not.";
+        ver.append(a);
+      }
+      st.textContent = t.label === "COLMAP" && t.version && /with CUDA/i.test(t.version) ? "CUDA build" : "found";
+    }
     const inp = document.createElement("input");
     inp.type = "text"; inp.dataset.tool = key; inp.spellcheck = false;
     inp.value = (s.settings.paths && s.settings.paths[key]) || "";
     inp.placeholder = t.path || "Path to the program";
-    row.append(name, st, inp);
+    row.append(name, st);
+    if (ver) row.append(ver);
+    row.append(inp);
     box.append(row);
   }
   const gpuRow = document.createElement("div");
@@ -2060,6 +2080,8 @@ function announceUpdate(st) {
   $("version").textContent = `v${state.status.version}`;
   announceUpdate(state.status);
   renderTools();
+  // versions ask the programs and GitHub (once a day), so they come in after the page is up
+  api("/api/versions").then((v) => { state.versions = v; renderTools(); }).catch(() => {});
   const saved = loadLocal();
   applyOptions(saved.options);
   if (saved.project) { $("project").value = saved.project; $("project").dataset.auto = "0"; }

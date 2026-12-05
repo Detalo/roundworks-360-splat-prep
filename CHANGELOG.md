@@ -2,6 +2,18 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0-beta.2 – pre-release
+
+Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.1.
+
+- **Tested program versions.** The installer now installs COLMAP and Brush in the version this
+  Roundworks release was tested with (COLMAP 4.2.1, Brush 0.3.0) instead of whatever is newest, so
+  a new release of either cannot break a fresh installation. On Apple silicon Macs COLMAP now comes
+  from COLMAP's own build in that version, also when Homebrew is installed.
+- **Programs shows versions.** Each program lists its installed version next to the tested one,
+  and a newer release when GitHub has one (checked at most once a day, with a link). Roundworks
+  never installs that one by itself.
+
 ## 1.3.0-beta.1 – pre-release
 
 Beta for testing, from the `beta/loop-search` branch. The normal download stays on 1.2.0 until

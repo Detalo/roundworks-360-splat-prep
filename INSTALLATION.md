@@ -64,7 +64,7 @@ After that, a double-click on `Start Roundworks.command` is enough.
 
 **Update Roundworks:** click the version number at the bottom right of the app and choose the newer `roundworks-<version>.zip`; it installs and restarts itself.
 
-**Reinstall or update programs:** run `Install programs.bat`. To get a newer version, delete the folder `%LOCALAPPDATA%\OSV2Splat\tools` first.
+**Reinstall or update programs:** run `Install programs.bat`. It installs COLMAP and Brush in the version this Roundworks release was tested with; a newer Roundworks release brings newer tested versions. To install them again, delete the folder `%LOCALAPPDATA%\OSV2Splat\tools` first. **Programs** in the app shows the installed and tested versions, and when a newer one is out.
 
 ## Without the start script (both systems)
 

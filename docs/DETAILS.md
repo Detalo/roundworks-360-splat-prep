@@ -22,14 +22,16 @@ Background for anyone who wants to know exactly what Roundworks does. For gettin
 | Python 3.10+ | Homebrew (`python@3.12`) | `winget` (Python 3.12) |
 | numpy, OpenCV | `.venv` in the tool folder | same |
 | FFmpeg | `brew install ffmpeg` | BtbN build from GitHub |
-| COLMAP 4.x | `brew install colmap`, or the official arm64 zip without Homebrew | official zip: CUDA build with an NVIDIA GPU, else no-CUDA |
-| Brush | official release → `~/Applications/Brush` | official release |
+| COLMAP 4.2.1 | official arm64 zip (Intel Macs: `brew install colmap`) | official zip: CUDA build with an NVIDIA GPU, else no-CUDA |
+| Brush 0.3.0 | official release → `~/Applications/Brush` | official release |
 
 Downloads from GitHub releases (COLMAP, Brush, FFmpeg on Windows) are checked against the SHA-256 checksum GitHub publishes for each file; a file that doesn't match is deleted and not installed. DJI's LUT is checked against the checksum of the file DJI published. Homebrew checks its own downloads.
 
 By hand: Homebrew itself (asks for your password), the NVIDIA driver, and LichtFeld Studio (NVIDIA only, not on macOS). `python -m osv2splat.install --dry-run` shows the plan without downloading.
 
 Programs already installed are found on `PATH` and in the usual folders. Anything else can be set under **Programs** in the app.
+
+**Tested versions.** COLMAP and Brush are installed in the version this Roundworks release was built and tested with (COLMAP 4.2.1, Brush 0.3.0), not simply the newest: a new release can rename options or compute differently. The versions move up with a Roundworks release once the newer ones are tested. **Programs** shows the installed version next to the tested one and, checked on GitHub at most once a day, a newer release with a link to it. Roundworks never installs that one by itself; if you install it by hand, it may work or may not. FFmpeg (BtbN build on Windows, Homebrew on macOS) stays on the newest build; its command line does not change.
 
 ## GPU
 
