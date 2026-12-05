@@ -150,7 +150,7 @@ code { font: inherit; font-weight: 600; }
 .cell .txt { padding: 26px 26px 24px; }
 .cell h3 { display: flex; align-items: center; gap: 12px; font-size: var(--step-lead); letter-spacing: -0.015em; margin-bottom: 8px; }
 .cells { counter-reset: step; }
-/* Sascha wants the steps numbered; the last cell is the result, not a step */
+/* the steps are numbered; the last cell is the result, not a step */
 .cell:not(:last-child) h3::before { counter-increment: step; content: counter(step); display: inline-grid; place-items: center; flex: none; width: 1.5em; height: 1.5em; background: var(--accent); color: var(--accent-ink); font-size: 0.9em; letter-spacing: 0; }
 .cell p { line-height: 1.5; max-width: 34ch; }
 .cell .frag { margin: 0 0 0 26px; transition: transform 260ms var(--ease-out); }
