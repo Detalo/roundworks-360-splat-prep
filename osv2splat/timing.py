@@ -27,19 +27,20 @@ KEYPOINTS = 6000        # keypoints per image of a textured scene; matching time
 
 # Built-in rates, seconds per unit, for a computer's first run (later runs learn its own factor).
 # "cpu": M1 MacBook Air (8 cores), COLMAP without CUDA (290 images at 1600 px). "gpu": Ryzen 7 5800X + RTX 3060 12 GB,
-# COLMAP's CUDA build (two timing reports, 462 images at 2000 px).
+# COLMAP's CUDA build (three timing reports: 462 dark images, 918 images of a furnished room).
 # Units: decode = per decoded video frame and megapixel; write/features = per output image and
 # megapixel; matching = per image pair; mapping = fixed + per image^MAP_EXPONENT; posecheck = per image.
 RATES = {
     "decode": {"keyframes": {"cpu": 0.0046, "gpu": 0.0012}, "every": {"cpu": 0.0019, "gpu": 0.0008}},
     "write": 0.007,
     "frames_fixed": 3.0,   # decoder test, mask and view setup
-    "features": {"cpu": 0.105, "gpu": 0.012},
+    "features": {"cpu": 0.105, "gpu": 0.017},
     "matching": {"cpu": 0.0173, "gpu": 0.0099},   # at KEYPOINTS per image
-    "mapping": {"global": {"cpu": 0.0113, "gpu": 0.0022}, "incremental": {"cpu": 0.05, "gpu": 0.009}},
+    "mapping": {"global": {"cpu": 0.0113, "gpu": 0.012}, "incremental": {"cpu": 0.05, "gpu": 0.05}},
     "mapping_fixed": 3.0,
-    "posecheck": 0.045,
-    "other": 1.5,
+    "posecheck": 0.06,
+    "other": 1.0,
+    "other_per_image": 0.01,   # model export grows with the model
 }
 # how far off an estimate may be, as (low, high) factors; mapping may fall back and run twice
 SPREAD = {"frames": (0.85, 1.2), "features": (0.85, 1.25), "matching": (0.8, 1.3),
@@ -214,7 +215,7 @@ def built_in(name, u) -> float:
     if name == "posecheck":
         return u["images"] * RATES["posecheck"]
     if name == "other":
-        return RATES["other"]
+        return RATES["other"] + RATES["other_per_image"] * u.get("images", 0)
     return 0.0
 
 

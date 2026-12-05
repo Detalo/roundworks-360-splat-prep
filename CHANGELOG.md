@@ -2,6 +2,15 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.2.0-beta.8 – pre-release
+
+Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.7.
+
+- **Better estimates for large, textured scenes on an NVIDIA GPU.** From a run of 918 images of a
+  furnished room on an RTX 3060: mapping was estimated five times too short, the pose check about
+  half. The estimate for that run is now within seconds of the real 1 h 14 min. The model export
+  at the end now grows with the number of images.
+
 ## 1.2.0-beta.7 – pre-release
 
 Beta for testing, from the `beta/motion-frames` branch. Includes everything from 1.2.0-beta.6.
