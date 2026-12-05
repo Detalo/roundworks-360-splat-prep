@@ -16,7 +16,19 @@ The usual route is: stitch the video into an equirectangular panorama, cut it in
 - **The panorama** is a resampled image: detail gets stretched near the poles and softened everywhere else before COLMAP ever sees it.
 - **Your exposure changes** during a walk, so the same wall comes out brighter or darker from frame to frame.
 
-Roundworks skips the panorama. It reads both fisheye images straight from the `.OSV`, uses the **factory lens calibration DJI stores in the file**, and turns each lens directly into undistorted pinhole views. COLMAP gets them as a **camera rig** (every view of a moment moves together), matches only views that look in similar directions, and the frames are evened out using the **ISO and shutter recorded in the file**. You paint one mask for the whole recording instead of masking every image.
+Roundworks skips the panorama:
+
+| | The usual route | Roundworks |
+|---|---|---|
+| **Input** | A panorama stitched in DJI Studio and exported | The `.OSV` itself: both fisheye images, nothing stitched |
+| **Lens geometry** | One imagined centre for both lenses | The **factory calibration of each lens**, stored by DJI in the file |
+| **Image quality** | Resampled twice: into the panorama, then into cube faces | Resampled once, straight from the fisheye into undistorted views |
+| **COLMAP** | Loose images, each placed on its own | A **camera rig**: every view of a moment moves together, and only views that look in similar directions are matched |
+| **Mask** | Per image, or none | **One mask** for the whole recording, in the layout Brush reads |
+| **Exposure** | Brightness jumps as the auto exposure changes | Evened out with the **ISO and shutter recorded in the file**; the back lens matched to the front |
+| **Colour** | Picked by hand | D-Log M or normal colours **read from the file** |
+| **Wrong poses** | Show up as doubled walls in the splat | Found by comparing every pose with the **camera's own orientation**, then placed again or removed |
+| **Orientation** | Whatever COLMAP chose | Levelled by **gravity**: down is down in the trainer |
 
 ## What else it reads from the recording
 
