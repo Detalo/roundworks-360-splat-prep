@@ -213,6 +213,8 @@ def built_in(name, u) -> float:
             decode = u["source"] * u["in_mp"] * RATES["decode_source"][kind]
         else:   # keyframes, or a run recorded before the source frames were noted
             decode = u["decoded"] * u["in_mp"] * RATES["decode"]["keyframes" if u.get("mode") == "keyframes" else "every"][kind]
+            # frames added in turns are decoded from the keyframe before them
+            decode += (u.get("extra_source") or 0) * u["in_mp"] * RATES["decode_source"][kind]
         return RATES["frames_fixed"] + decode + u["images"] * u["out_mp"] * RATES["write"]
     if name == "features":
         return u["images"] * u["out_mp"] * RATES["features"][_kind(u.get("device"))]

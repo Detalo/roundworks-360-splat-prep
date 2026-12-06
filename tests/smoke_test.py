@@ -118,6 +118,17 @@ sharp["f00012"] = 65.0   # not blurred enough to remove, but enough for a keyfra
 check("frames: keyframe for a second look", list(blurred(sorted(sharp), sharp, 0.7)) == ["f00012"]
       and not blurred(sorted(sharp), sharp))
 
+# frames in turns: a 90° turn between two keyframes gets two frames, at about 30° and 60°
+from osv2splat.motion import Attitude, turn_fill  # noqa: E402
+
+ts = np.linspace(0, 2, 101)
+yaw = np.clip(ts - 1, 0, 1) * np.pi / 2            # still for 1 s, then 90° in 1 s
+rots = [np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]]) for a in yaw]
+added = turn_fill(Attitude("test", ts, rots), [0.0, 1.0, 2.0], 30.0)
+check("frames: two added in a 90° turn, none while still",
+      len(added) == 2 and all(1.0 < t < 2.0 for t in added) and abs(added[0] - 1.33) < 0.05 and abs(added[1] - 1.67) < 0.05,
+      str(added))
+
 # frame sharpness: a 4 px motion blur must clearly lower the score; the masked part must not count
 import types  # noqa: E402
 

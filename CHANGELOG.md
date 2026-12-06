@@ -6,6 +6,11 @@ Notable changes to Roundworks. The version number is shown at the bottom right o
 
 Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.11.
 
+- **Frames in fast turns.** With keyframes and the camera's motion data (Osmo 360), Auto now adds
+  frames between two keyframes where the camera turned more than 30°, each the sharpest frame near
+  its moment, decoded just there. In a fast turn COLMAP lost most of the points it could follow from
+  one frame to the next; now every view still overlaps the frame before. The note under *Frame
+  source* says how many are added, and the ticks on the timeline show them.
 - **Run log, Timings, Queue and the other panels** open over *Run these stages* again; the
   settings' foot stayed on top of them since 1.3.0-beta.9.
 

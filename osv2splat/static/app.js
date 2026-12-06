@@ -756,7 +756,7 @@ function fmtSpan([lo, hi]) {
 }
 function planAmounts() {
   const p = state.plan;
-  return p && p.pairs ? { frames: p.frames, images: p.images, decoded: p.decoded, source: p.source, in_mp: p.in_mp, frame_mode: p.frame_mode, pairs: p.pairs } : null;
+  return p && p.pairs ? { frames: p.frames, images: p.images, decoded: p.decoded, source: p.source, extra_source: p.extra_source, in_mp: p.in_mp, frame_mode: p.frame_mode, pairs: p.pairs } : null;
 }
 async function refreshEstimate() {
   const tn = $("time-note");
@@ -824,9 +824,11 @@ function updateNotes() {
     $("cand-row").hidden = kf;   // keyframes: nothing to choose between
     const rate = state.plan.frame_rate;
     const still = state.plan.frame_still || 0;
+    const turns = state.plan.frame_turns || 0;
     fn.textContent = kf
       ? `${fsrc === "auto" ? "Auto: " : ""}only keyframes are decoded, ${rate} per second. About 4× faster; a blurred keyframe is swapped for the sharpest frame near it.`
         + (still ? ` ${still} taken while standing still are left out (camera's motion data).` : "")
+        + (turns ? ` ${turns} added between keyframes where the camera turns fast.` : "")
       : `${fsrc === "auto" ? "Auto: " : ""}every frame is decoded and the sharpest of ${$("candidates").value} is kept. Slower, but any frame rate.`
         + (fsrc === "keyframes" ? " This file has no usable keyframe index." : "");
   } else {
@@ -1987,7 +1989,7 @@ const HELP = [
     "<b>Keyframes only:</b> the camera stores one complete picture per second. Decoding only those is about 4× faster, but allows at most one frame per second. A keyframe clearly more blurred than the ones around it is swapped for the sharpest frame near it.",
     "<b>Every frame:</b> decodes the whole video. Any frame rate, with the sharpest of several candidates kept.",
     "<b>By movement:</b> uses the motion data the camera records (Osmo 360). While walking, <b>Per second</b> frames per second; while standing none; while turning one per 30° (an ordinary camera: 15°), also between keyframes. For very fast turns. Decodes the whole video, so it is slower, and the frames between keyframes are a little softer.",
-    "<b>Auto:</b> keyframes up to one per second, every frame above that. With the camera's motion data (Osmo 360), keyframes taken while you stood still are left out: the same spot adds nothing, and it saves COLMAP time."]],
+    "<b>Auto:</b> keyframes up to one per second, every frame above that. With the camera's motion data (Osmo 360), keyframes taken while you stood still are left out: the same spot adds nothing, and it saves COLMAP time. Where the camera turns more than 30° between two keyframes, frames are added in between, so the views still overlap."]],
   ["#match-exposure", "Even out exposure over time", [
     "Auto exposure changes the shutter a lot during a walk, so the same wall looks brighter or darker depending on where the camera pointed.",
     "The file records ISO and shutter for every frame. Each frame is brought to the median exposure of the chosen range, at most ±2 stops. The preview stays uncorrected.",

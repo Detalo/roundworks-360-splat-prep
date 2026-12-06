@@ -203,6 +203,7 @@ def estimate_units(o, body):
     size = int(o.get("size") or 1600)
     u = {"stages": o.get("stages") or [], "frames": num("frames"), "images": num("images"),
          "decoded": num("decoded"), "source": num("source") if p.get("source") is not None else None,
+         "extra_source": num("extra_source") if p.get("extra_source") is not None else None,
          "in_mp": num("in_mp"), "mode": p.get("frame_mode"),
          "decoder": str(body.get("decoder") or "cpu"), "out_mp": size * size / 1e6,
          "pairs": float(pairs[matcher]), "matcher": matcher, "device": "gpu" if use_gpu else "cpu",
@@ -226,8 +227,8 @@ def plan(body):
                            "points": [[x0, y0], [x0 + bw, y0], [x0 + bw, y0 + bh], [x0, y0 + bh]]}],
                 "frames": fplan["count"], "images": fplan["count"] * used, "used": used,
                 "pairs": match_estimate([None] * used, fplan["count"], video=True),
-                "decoded": fplan["decoded"], "source": fplan.get("source"), "in_mp": _in_mp(info),
-                "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0),
+                "decoded": fplan["decoded"], "source": fplan.get("source"), "extra_source": fplan.get("extra_source"), "in_mp": _in_mp(info),
+                "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0), "frame_turns": fplan.get("turns", 0),
                 "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
     views = g.make_views(body.get("preset", "standard"), 256, g.lens_indices(body.get("lenses")))
     out = []
@@ -245,8 +246,8 @@ def plan(body):
     marks = _frame_marks(info, body, fplan)
     return {"views": outlines, "frames": frames, "images": frames * used, "used": used,
             "pairs": match_estimate([v for v, o in zip(views, out) if o["used"]], frames),
-            "decoded": fplan["decoded"], "source": fplan.get("source"), "in_mp": _in_mp(info), **marks,
-            "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0),
+            "decoded": fplan["decoded"], "source": fplan.get("source"), "extra_source": fplan.get("extra_source"), "in_mp": _in_mp(info), **marks,
+            "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0), "frame_turns": fplan.get("turns", 0),
             "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
 
 

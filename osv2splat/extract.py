@@ -110,6 +110,7 @@ KF_REPLACE_BELOW = 0.7  # a keyframe less sharp than this share of the keyframes
 KF_MIN_GAIN = 1.15      # ... and is replaced only by a frame at least this much sharper
 KF_WINDOW = 0.25        # seconds on either side of it that are searched
 KF_WINDOW_FPS = 30      # frames per second decoded there
+TURN_WINDOW = 0.15      # a frame added in a turn: the sharpest within this many seconds of the moment
 
 
 def movement(info):
@@ -147,15 +148,24 @@ def frame_plan(info, opts):
     if use_kf:
         step = max(1, round((1 / kfi) / fps))
         times = [t for t in info.keyframes if start - 1e-6 <= t < end][::step]
-        still, still_times = 0, []
+        still, still_times, turns = 0, [], []
+        turn = TURN_STEP_360 if info.kind == "osv" else TURN_STEP_VIDEO
         if source == "auto" and att is not None and att.accel is not None:
             from .motion import drop_still
-            kept = drop_still(att, times, TURN_STEP_360 if info.kind == "osv" else TURN_STEP_VIDEO)
+            kept = drop_still(att, times, turn)
             keep = set(kept)
             still, still_times, times = len(times) - len(kept), [t for t in times if t not in keep], kept
-        return {"mode": "keyframes", "times": times, "step": step, "count": len(times), "still_times": still_times,
+        if source == "auto" and att is not None:
+            # where the camera turned too far between two keyframes, a frame is added in between,
+            # decoded just there, so every view still overlaps the frame before
+            from .motion import turn_fill
+            turns = turn_fill(att, times, turn)
+        return {"mode": "keyframes", "times": sorted(times + turns), "turn_times": turns, "step": step,
+                "count": len(times) + len(turns), "still_times": still_times,
                 "decoded": sum(1 for t in info.keyframes if start - 1e-6 <= t < end),
-                "rate": round(1 / (kfi * step), 3), "still": still}
+                # each added frame: decoded from the keyframe before it, about half a keyframe gap
+                "extra_source": int(len(turns) * info.fps * (kfi * step / 2 + 2 * TURN_WINDOW)),
+                "rate": round(1 / (kfi * step), 3), "still": still, "turns": len(turns), "turn": turn}
     cand = max(1, int(opts.get("candidates") or 3))
     return {"mode": "every", "times": None, "step": None, "count": int(max(0.0, end - start) * fps), "rate": fps,
             "decoded": int(max(0.0, end - start) * min(info.fps, fps * cand)),
@@ -310,11 +320,15 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
         kf_times = [t for t in info.keyframes if start - 1e-6 <= t < end]
         wanted = set(fplan["times"])
         kf_keep = {i for i, t in enumerate(kf_times) if t in wanted}
+        # every frame's place in recording order; the frames added in turns fill their places afterwards
+        slot = {t: i + 1 for i, t in enumerate(fplan["times"])}
         cand, rate = 1, None
         expected = fplan["count"]
         log(f"Frames: keyframes only, {fplan['rate']:g} per second (fast; blurred ones are replaced afterwards)."
             + (f" Left out {fplan['still']} taken while standing still (from the camera's motion data)."
-               if fplan.get("still") else ""))
+               if fplan.get("still") else "")
+            + (f" Adding {fplan['turns']} between keyframes where the camera turned more than {fplan['turn']:g}°."
+               if fplan.get("turns") else ""))
     else:
         cand = max(1, int(opts.get("candidates", 3)))
         rate = min(info.fps, out_fps * cand)
@@ -481,7 +495,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
                         continue
                     s = score(frame)   # scored to find blurred keyframes afterwards
                     out_idx += 1
-                    _flush(out_idx, (s, frame, t))
+                    _flush(slot.get(t, out_idx), (s, frame, t))
                     progress(min(0.999, out_idx / max(1, expected)), f"Frame {out_idx} of ~{expected}")
                     continue
                 t = start + n / rate
@@ -584,6 +598,29 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             "Frames: no clearly sharper frame near them; the keyframes stay.")
         return swapped
 
+    def fill_turns(decoder):
+        """- the frames planned between keyframes in fast turns: the sharpest frame near each moment"""
+        turns = fplan.get("turn_times") or []
+        added = 0
+        for k, t in enumerate(turns):
+            progress(0.999, f"Frame in a turn {k + 1} of {len(turns)}")
+            try:
+                got = window_best(decoder, max(start, t - TURN_WINDOW), min(end, t + TURN_WINDOW), min(info.fps, KF_WINDOW_FPS))
+            except RuntimeError as e:
+                log(f"Could not add a frame at {t:.1f} s: {e}")
+                continue
+            if got is None:
+                continue
+            s, frame, tt = got
+            near = min(frames_meta, key=lambda f: abs(f["time"] - tt)) if frames_meta else {}
+            fm = {"index": slot[t] + offset, "time": round(tt, 3), "sharpness": round(s, 1), "source": src_i, "turn": True}
+            write(fm["index"], frame, brightness(fm, tt, near.get("lens_ratio_bgr")))
+            frames_meta.append(fm)
+            added += 1
+        if turns:
+            log(f"Frames: added {added} frame(s) in turns.")
+        return added
+
     decoded = [0]
     try:
         from .gpu import decoder_label, pick_decoder
@@ -601,6 +638,8 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             p.result()
         if kf_mode:
             replace_blurred(decoder)
+            count += fill_turns(decoder)
+            frames_meta.sort(key=lambda f: f["index"])
     finally:
         pool.shutdown(wait=True)
 
@@ -622,7 +661,8 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
     rec = timing.current()
     if rec is not None:
         size = maps[0].view.size
-        rec.add("frames", time.perf_counter() - t_start, decoded=decoded[0], source=fplan.get("source"), mode=fplan["mode"],
+        rec.add("frames", time.perf_counter() - t_start, decoded=decoded[0], source=fplan.get("source"),
+                extra_source=fplan.get("extra_source"), mode=fplan["mode"],
                 decoder=decoder, images=count * len(maps), in_mp=round(w * h / 1e6, 2),
                 out_mp=round(size * size / 1e6, 3), size=size)
         timing.facts(input=f"{info.kind.upper()} {w}×{h} decoded, {end - start:.1f} s range, "
