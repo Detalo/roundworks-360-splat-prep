@@ -128,6 +128,10 @@ class Job:
             self.log(traceback.format_exc(), verbose=True)
             self._save_timings(False)
             self._fail("error", str(e))
+        finally:
+            from .debugreport import save_log
+            with self.lock:
+                save_log(self.project, self.state)
 
     def _save_timings(self, ok):
         """- timing summary for the UI and the project; only finished runs teach the estimates"""

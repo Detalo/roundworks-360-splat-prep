@@ -2,6 +2,16 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0-beta.13 – pre-release
+
+Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.12. Meant as
+the last beta before 1.3.0.
+
+- **Debug report.** *Run log → Debug report* saves an anonymous text file of the last run to send in:
+  versions, computer, settings, frames, timings, result and the full log. Paths, the recording's
+  file name, user and computer names and e-mail addresses are replaced by placeholders. Each run's
+  log is now kept in the project (`colmap/run_log.json`), so the report works after a restart too.
+
 ## 1.3.0-beta.12 – pre-release
 
 Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.11.

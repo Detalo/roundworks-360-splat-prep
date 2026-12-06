@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -576,6 +577,18 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     return self._send(404, {"error": "not found"})
                 return self._send(200, queue_state())
+            if u.path == "/api/debug":
+                from . import debugreport
+                job = JOBS.get(b.get("id") or "")
+                proj = (b.get("project") or "").strip() or (job.state["project"] if job else "")
+                if job and job.state["status"] == "running":
+                    return self._send(409, {"error": "The run is still going. Make the report when it has finished."})
+                if not proj and not job:
+                    return self._send(400, {"error": "Choose a project first."})
+                st = job.snapshot(0) if job and str(job.project) == str(Path(proj).expanduser()) else None
+                text = debugreport.build(Path(proj).expanduser() if proj else None, st)
+                return self._send(200, {"text": text,
+                                        "name": f"roundworks-debug-{__version__}-{time.strftime('%Y%m%d-%H%M')}.txt"})
             if u.path == "/api/quality":
                 from . import quality
                 return self._send(200, quality.report(b["project"]) or {"count": 0})

@@ -142,6 +142,19 @@ _gpu._nvidia, _gpu.IS_WIN = _saved
 check("colmap: 4.0.4 helper only for Pascal/Volta with driver 576+", wanted == [True, True, False, False, False],
       str(wanted))
 
+# debug report: no paths, recording names, user or computer names
+import getpass  # noqa: E402
+
+from osv2splat.debugreport import Anonymiser  # noqa: E402
+
+_an = Anonymiser(Path("C:/work/My Project"), [r"D:\Clips\beach day.OSV"])
+_t = _an("$ colmap --database_path C:/work/My Project/colmap/database.db; opened beach day.OSV; "
+         r"see \\nas\share\x.txt or /Users/someone/a b.mp4, someone@example.org, user " + getpass.getuser())
+check("debug report: paths, names and mail left out",
+      not re.search(r"work|Clips|beach|nas\\|Users|example|[A-Z]:[\\/]", _t)
+      and getpass.getuser().lower() not in _t.lower().replace("<user>", "")
+      and "<project>/colmap/database.db" in _t and "<recording>" in _t, _t)
+
 # frame sharpness: a 4 px motion blur must clearly lower the score; the masked part must not count
 import types  # noqa: E402
 
@@ -408,6 +421,9 @@ try:
         status, _ = request("GET", "/../README.md")
         check("no files outside static/", status == 404, status)
 finally:
+    if os.name == "nt":
+        # a venv's python.exe is a launcher that starts the real interpreter as a child: end both
+        subprocess.run(["taskkill", "/PID", str(srv.pid), "/T", "/F"], capture_output=True)
     srv.terminate()
     try:
         srv.wait(10)

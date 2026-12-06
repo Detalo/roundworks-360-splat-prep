@@ -1838,6 +1838,17 @@ $("btn-copy-timings").addEventListener("click", () => {
   navigator.clipboard.writeText($("timings").textContent).then(() => toast("Timings copied."), () => toast("Could not copy."));
 });
 $("log-verbose").addEventListener("change", rebuildLog);
+$("btn-debug-report").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/debug", { project: $("project").value.trim(), id: state.job ? state.job.id : "" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([r.text], { type: "text/plain" }));
+    a.download = r.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast("Debug report saved. Paths and names are left out; please look through it before sending it.");
+  } catch (e) { toast(e.message); }
+});
 $("btn-copy-log").addEventListener("click", () => {
   navigator.clipboard.writeText(state.log.map((l) => l.msg).join("\n")).then(() => toast("Log copied."), () => toast("Could not copy."));
 });

@@ -95,6 +95,7 @@ Use a full path to a new folder, an empty one, or one this tool made before (it 
   splat/                            trainer output (Brush saves halfway and at the end)
   timings.txt                       how long each step of the last run took, with the computer (see Time estimates)
   colmap/timings.json               the same with every amount, for the estimates
+  colmap/run_log.json               the last run's log, for the Debug report (stays on your computer)
   colmap/features.db                features of the last COLMAP run, reused while the images stay the same
   project.json                      source file and options of the last run
 ```
@@ -197,6 +198,8 @@ Command line: `--matcher sequential|loop|exhaustive`.
 **While a run goes**, the run box says when it will be done, e.g. *Running · 1 min · finishes in ~2 min (21:41)*. It starts from the estimate and adapts: a step that ran slower or faster than planned moves the rest of that stage along, matching is worked out again with the keypoints the images really have, and the running step counts its own progress more the further it is. The number counts down smoothly instead of jumping when COLMAP reports in blocks.
 
 **After a run**, **Timings** shows how long each step took, with the amounts it worked on and the computer (operating system, CPU, RAM, GPU, driver). The same text is saved as `timings.txt` in the project folder. It contains no file paths or user names. To help the built-in speeds for other computers: **Copy**, then on GitHub **Issues → New issue → Timing report**. Issues are public.
+
+**Debug report:** when a run fails or behaves oddly, **Run log → Debug report** saves a text file with everything needed to look into it: the Roundworks and program versions, the computer (OS, CPU, RAM, GPU, compute capability, driver), the run's settings, what the Frames stage made (frame times, sharpness, turn frames), the timings, the result and the full log including the tool output. It is anonymised: the project and recording paths, the recording's file name, the home folder, the user and computer names and e-mail addresses are replaced by placeholders such as `<project>` or `<user>`, and any other path by `<path>`. The run's log is kept as `colmap/run_log.json` in the project, so the report also works after the app was restarted. Look through the file before you send it.
 
 **Disk space:** the same note says how much the project will take (about 2.4 MB per image at 1600 px: the image, COLMAP's database and model; plus about 1.6 GB when Training is included) and warns in red when the drive holds less.
 

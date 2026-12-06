@@ -48,6 +48,7 @@ COLMAP's result is checked too: an implausible camera rig is solved again with t
 - **Queue:** line up several recordings or parts of one and let them run one after another, e.g. overnight.
 - **3D view** of the camera path and point cloud; click a camera to jump to that moment in the video.
 - **Timings** per step with your hardware, to compare computers.
+- **Debug report** of the last run to send in when something goes wrong: versions, computer, settings, timings and the full log, with paths, file names and user and computer names left out.
 - **One-click setup:** Python, FFmpeg, COLMAP and Brush are installed and checked against their published checksums; updates install from the release zip inside the app.
 
 ## How it works
