@@ -2,6 +2,13 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0-beta.7 – pre-release
+
+Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.6.
+
+- **3D view:** moving the model with right-drag or Shift-drag now follows the pointer sideways
+  too; it went the other way before.
+
 ## 1.3.0-beta.6 – pre-release
 
 Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.5.
