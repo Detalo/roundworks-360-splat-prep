@@ -1652,7 +1652,7 @@ $("btn-close-quality").addEventListener("click", () => { setQualityOpen(false); 
 $("btn-automask").addEventListener("click", async () => {
   if (!state.info) return;
   const b = $("btn-automask");
-  const label = b.textContent;
+  const label = b.innerHTML;
   b.disabled = true; b.textContent = "Looking…";
   try {
     const o = readOptions();
@@ -1663,10 +1663,10 @@ $("btn-automask").addEventListener("click", async () => {
     mctx.drawImage(img, 0, 0, W, H);
     maskChanged(true);
     toast(r.share > 0.002
-      ? `Masked what moves with the camera (${Math.round(r.share * 100)} % of the view). Scrub to check it, and paint or erase where it is off.`
+      ? `Masked what moves with the camera (${Math.round(r.share * 100)} % of the view). Experimental: it often misses parts, so scrub to check it and paint or erase where it is off.`
       : "Found nothing that moves with the camera. Paint the mask by hand if you are in the picture.");
   } catch (e) { toast(e.message); }
-  finally { b.textContent = label; b.disabled = !state.info; }
+  finally { b.innerHTML = label; b.disabled = !state.info; }
 });
 
 /* ---------------------------------------------------------------- queue */

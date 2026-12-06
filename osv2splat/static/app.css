@@ -311,6 +311,7 @@ input[aria-invalid=true] { border-color: var(--red); background: #f7ebe8; }
 .tool input { grid-column: 1 / -1; font-family: var(--mono); font-size: 12px; }
 .tool .ver { grid-column: 1 / -1; color: var(--ink-3); font-variant-numeric: tabular-nums; margin-top: -2px; }
 .tool .ver a { color: var(--red-ink); font-weight: 600; }
+.btn .tag { margin-left: 4px; padding: 1px 5px; border: 1px solid var(--rule); border-radius: var(--radius); font-size: 10px; font-weight: 600; letter-spacing: 0.02em; color: var(--ink-3); text-transform: uppercase; }
 
 /* ---------------------------------------------------------------- strip */
 .strip { border-top: 1px solid var(--rule); background: var(--paper); position: relative; padding-bottom: 26px; }

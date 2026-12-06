@@ -100,7 +100,7 @@ Ordinary videos from a phone or action cam work too, but much of what Roundworks
 | Lens | factory calibration of both lenses, ten undistorted views per frame | one view per frame; COLMAP estimates the lens |
 | Camera rig in COLMAP | yes | no |
 | Lenses (both, front, back) and view layout | yes | – |
-| Mask below the horizon, **Auto mask** | yes | paint the mask by hand |
+| Mask below the horizon, **Auto mask** (experimental) | yes | paint the mask by hand |
 | Exposure evened out, back lens matched to front | yes, from ISO and shutter in the file | – |
 | Colour profile read from the file | yes | – (normal colours are chosen) |
 | Recording details (ⓘ: ISO, shutter, white balance) | yes | – |
