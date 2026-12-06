@@ -125,6 +125,7 @@ function readOptions() {
     match_exposure: $("match-exposure").checked,
     match_lenses: $("match-lenses").checked,
     pose_check: $("pose-check").checked,
+    append: !$("append-row").hidden && $("append").checked,
     measure_quality: $("measure-quality").checked,
     stages,
   };
@@ -685,7 +686,25 @@ function updateRange() {
   r.style.left = `${(s / d) * 100}%`;
   r.style.right = `${100 - (e / d) * 100}%`;
 }
+// a tick on the timeline for every frame the run will take; dashed red ones are left out for standing still
+function drawFrameMarks() {
+  const svg = $("scrub-marks");
+  svg.replaceChildren();
+  const p = state.plan;
+  if (!p || !state.info || !p.times) return;
+  const d = state.info.duration || 1;
+  const w = svg.clientWidth || 1000;
+  svg.setAttribute("viewBox", `0 0 ${w} 22`);
+  const path = (ts, y0, y1) => ts.map((t) => { const x = ((t / d) * w).toFixed(1); return `M${x} ${y0}V${y1}`; }).join("");
+  const used = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  used.setAttribute("class", "m-used"); used.setAttribute("d", path(p.times, 1, 8));
+  const still = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  still.setAttribute("class", "m-still"); still.setAttribute("d", path(p.still_times || [], 1, 8));
+  svg.append(used, still);
+}
+new ResizeObserver(() => drawFrameMarks()).observe($("scrub-marks"));
 function updateStrip() {
+  drawFrameMarks();
   const p = state.plan;
   $("d-frames").textContent = p ? nf.format(p.frames) : "–";
   $("d-views").textContent = p ? `${p.used} / ${p.views.length}` : "–";
@@ -835,13 +854,18 @@ function updateNotes() {
 
   const st = readOptions().stages;
   const sn = $("stage-note");
+  $("append-row").hidden = !(st.includes("extract") && state.project && state.project.frames);
   const fr = state.plan ? state.plan.frames : null;
   if (!st.length) sn.textContent = "Choose at least one stage.";
   else if (st.includes("extract") && fr !== null && fr < 3) sn.innerHTML = `<span class="bad">Only ${fr} frame${fr === 1 ? "" : "s"} in this range.</span> COLMAP needs at least 3, better 10 or more: choose a longer range or more frames per second.`;
   else if (st.includes("extract") && fr !== null && fr < 10) sn.textContent = `Only ${fr} frames. That is enough for a quick test, but COLMAP is more reliable with 10 or more.`;
   else if (!st.includes("extract") && state.project && !state.project.frames) sn.innerHTML = '<span class="bad">This project has no frames yet.</span> Include Frames.';
   else if (st.includes("train") && !st.includes("colmap") && state.project && !state.project.sparse) sn.innerHTML = '<span class="bad">This project has no COLMAP model yet.</span> Include COLMAP.';
-  else if (st.includes("extract") && state.project && state.project.frames) sn.textContent = "Frames will be extracted again and replace the existing ones.";
+  else if (st.includes("extract") && state.project && state.project.frames && $("append").checked)
+    sn.textContent = `This recording's frames are added to the ${nf.format(state.project.frames)} already in the project`
+      + (state.project.recordings > 1 ? ` (from ${state.project.recordings} recordings)` : "")
+      + ". Use the same lenses, view layout and image size. COLMAP then matches all of them, with the loop search.";
+  else if (st.includes("extract") && state.project && state.project.frames) sn.textContent = "Frames will be extracted again and replace the existing ones. To add this recording to them instead, tick the box above.";
   else sn.textContent = "";
 }
 async function refreshProject() {
@@ -1938,6 +1962,7 @@ const HELP = [
   ["#start", "Start", [
     "Where in the video to begin, as <b>m:ss</b> or seconds. Empty means the beginning.",
     "Scrub the preview and use <b>Set start here</b> to skip setting the camera down or walking off.",
+    "The ticks above the timeline show the frames a run will take; dashed red ones are left out because you stood still there.",
     "People walking through the picture become see-through ghosts in the splat. Leave those stretches out, or film when nobody passes."]],
   ["#end", "End", [
     "Where in the video to stop, as <b>m:ss</b> or seconds. Empty means the end of the recording.",
@@ -1984,6 +2009,9 @@ const HELP = [
   ["#colmap-device", "Compute on", [
     "<b>GPU if usable</b> uses an NVIDIA card with the COLMAP CUDA build when the build supports the card, and falls back to the CPU automatically otherwise.",
     "<b>CPU only</b> skips the GPU from the start. On the CPU, COLMAP uses at most 4096 features per image, about 5x faster for the same result."]],
+  ["#append", "Add to the frames already in the project", [
+    "Puts several recordings of the same place into one model, e.g. two walks, or the same place at another time. Run the first recording as usual; then open the next one, set its range and mask, tick this box and run again with the same project folder. Each recording keeps its own mask and brightness correction.",
+    "Lenses, view layout and image size must be the same as for the frames already there. COLMAP then matches all frames together and adds the loop search, which ties the recordings to each other. The pose check checks each recording's camera path on its own; the camera's orientation data is not used for projects with several recordings yet."]],
   ["#pose-check", "Check camera poses and points", [
     "After COLMAP, checks every frame's pose, so no frame with a wrong pose ends up as an offset in the splat: its orientation against the one the camera recorded itself (Osmo 360, other DJI cameras, GoPro, phones that store it), its position against the camera path, and how many of COLMAP's points hold it, and how sharp it is. With an Osmo 360 recording it also finds a model that bends over the walk. Afterwards it removes doubtful points, so training does not start from them. The <b>Pose check</b> button below shows what it did.",
     "A wrong frame is placed again on its own; if it is still wrong, it is removed. When the path breaks into two parts, the smaller part is removed. Removed frames move to <b>images_removed</b>, with the reason in <b>removed_frames.txt</b>, and come back on the next COLMAP run.",

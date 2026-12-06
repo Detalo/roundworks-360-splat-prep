@@ -73,6 +73,7 @@
     <div class="scrub" id="scrub">
       <div class="scrub-track">
         <div class="scrub-range" id="scrub-range"></div>
+        <svg class="scrub-marks" id="scrub-marks" aria-hidden="true" preserveAspectRatio="none"></svg>
         <input type="range" id="time" min="0" max="100" step="0.1" value="0" aria-label="Preview time" disabled>
       </div>
       <div class="scrub-row">
@@ -206,6 +207,9 @@
           <label class="check"><input type="checkbox" name="stage" value="extract" checked> Frames</label>
           <label class="check"><input type="checkbox" name="stage" value="colmap" checked> COLMAP</label>
           <label class="check"><input type="checkbox" name="stage" value="train"> Training</label>
+        </div>
+        <div class="checks" id="append-row" hidden>
+          <label class="check"><input type="checkbox" id="append"> Add to the frames already in the project</label>
         </div>
         <p class="note" id="stage-note"></p>
         <p class="note" id="time-note"></p>

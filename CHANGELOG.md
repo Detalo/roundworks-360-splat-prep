@@ -2,6 +2,20 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0-beta.6 – pre-release
+
+Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.5.
+
+- **Several recordings in one model.** *Run these stages → Add to the frames already in the
+  project*: run the first recording as usual, then open the next one, set its range and mask, tick
+  the box and run with the same project folder (`--append`). COLMAP matches all frames together and
+  adds the loop search by itself, which ties the recordings to each other; when one cannot be tied
+  to the others, the result says so. The pose check checks each recording's path on its own.
+- **Features reused.** Running COLMAP again on unchanged images takes over the features found last
+  time, so trying another matching option or mapper skips that step.
+- **Frames on the timeline.** Ticks above the timeline show the frames a run will take; dashed red
+  ones are left out because you stood still there.
+
 ## 1.3.0-beta.5 – pre-release
 
 Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.4.

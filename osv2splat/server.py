@@ -137,6 +137,18 @@ def exposure_summary(path):
     return out
 
 
+def _frame_marks(info, body, fplan, cap=3000):
+    """- times of the frames a run will take, and of those left out for standing still, for the timeline"""
+    times = fplan.get("times")
+    if times is None:   # every frame decoded: one output frame per 1/fps, the sharpest near it
+        start = float(body.get("start") or 0)
+        fps = float(body.get("fps") or 1)
+        times = [start + (i + 0.5) / fps for i in range(int(fplan["count"]))]
+    step = max(1, len(times) // cap)
+    return {"times": [round(float(t), 2) for t in times[::step]],
+            "still_times": [round(float(t), 2) for t in (fplan.get("still_times") or [])][:cap]}
+
+
 def _in_mp(info):
     from .extract import frame_size
     w, h = frame_size(info)
@@ -229,9 +241,10 @@ def plan(body):
     fplan = frame_plan(info, body)
     frames = fplan["count"]
     used = sum(1 for v in out if v["used"])
+    marks = _frame_marks(info, body, fplan)
     return {"views": outlines, "frames": frames, "images": frames * used, "used": used,
             "pairs": match_estimate([v for v, o in zip(views, out) if o["used"]], frames),
-            "decoded": fplan["decoded"], "in_mp": _in_mp(info),
+            "decoded": fplan["decoded"], "in_mp": _in_mp(info), **marks,
             "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0),
             "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
 
@@ -296,6 +309,7 @@ def project_state(project):
         try:
             meta = json.loads(vj.read_text())
             st["frames"] = meta.get("count", 0)
+            st["recordings"] = len({f.get("source", 0) for f in meta.get("frames", [])}) or 1
             st["views"] = len(meta.get("views", []))
         except ValueError:
             pass

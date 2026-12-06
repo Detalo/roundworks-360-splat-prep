@@ -36,7 +36,7 @@ RATES = {
     "frames_fixed": 3.0,   # decoder test, mask and view setup
     "features": {"cpu": 0.105, "gpu": 0.017},
     "matching": {"cpu": 0.0173, "gpu": 0.0099},   # at KEYPOINTS per image
-    "loop_per_image": 0.05,   # loop search: looking each image up in the vocabulary tree (a guess, CPU)
+    "loop_per_image": 0.3,    # loop search: looking each image up in the vocabulary tree (M1 CPU, 390 images)
     "mapping": {"global": {"cpu": 0.0113, "gpu": 0.012}, "incremental": {"cpu": 0.05, "gpu": 0.05}},
     "mapping_fixed": 3.0,
     "posecheck": 0.06,
@@ -248,6 +248,8 @@ def learned() -> dict:
                 pred = built_in(s["step"], s)
             except (KeyError, TypeError):
                 continue
+            if s.get("reused"):
+                continue   # features taken over from the last run say nothing about speed
             if pred > 0.5 and s.get("seconds"):
                 key = (s["step"], _kind(s.get("device") or s.get("decoder")))
                 ratios.setdefault(key, []).append(s["seconds"] / pred)
@@ -341,7 +343,7 @@ def remaining(steps: list[dict], rec: Recorder, progress: dict) -> float | None:
 # ---- disk space
 
 # bytes per output image, measured on a 290-image run at 1600 px (Park, both lenses)
-DISK = {"jpeg_per_mp": 0.44e6, "database": 1.0e6, "model": 0.3e6, "splat": 1.6e9}
+DISK = {"jpeg_per_mp": 0.44e6, "database": 1.8e6, "model": 0.3e6, "splat": 1.6e9}   # database: with the kept features copy
 
 
 def disk_need(u: dict) -> float:

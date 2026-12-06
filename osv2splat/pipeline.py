@@ -222,6 +222,8 @@ def check_options(opts, duration=None, video_fps=None):
         raise ValueError("pose_check: must be true or false.")
     if not isinstance(o.get("measure_quality", False), bool):
         raise ValueError("measure_quality: must be true or false.")
+    if not isinstance(o.get("append", False), bool):
+        raise ValueError("append: must be true or false.")
     stages = o.get("stages", [])
     if not isinstance(stages, list) or not set(stages) <= {k for k, _ in STAGES}:
         raise ValueError("Unknown stage.")

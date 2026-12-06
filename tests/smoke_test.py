@@ -233,6 +233,19 @@ check("quality: PSNR of a picture with itself is the top value, a different one 
 check("disk: a run with training needs more space than one without",
       timing.disk_need({"stages": ["extract", "colmap", "train"], "images": 300, "out_mp": 2.56})
       > timing.disk_need({"stages": ["extract", "colmap"], "images": 300, "out_mp": 2.56}) > 0)
+from osv2splat.colmap_run import features_key  # noqa: E402
+with tempfile.TemporaryDirectory() as tmp:
+    proj = Path(tmp)
+    (proj / "images" / "L0_C").mkdir(parents=True)
+    (proj / "colmap").mkdir()
+    img = proj / "images" / "L0_C" / "L0_C_f00001.jpg"
+    img.write_bytes(b"a")
+    (proj / "colmap" / "image_list.txt").write_text("L0_C/L0_C_f00001.jpg\n")
+    k1 = features_key(proj, proj / "colmap", "COLMAP 4.2.1", False, 1600, "0", None)
+    k2 = features_key(proj, proj / "colmap", "COLMAP 4.2.1", False, 1600, "0", None)
+    img.write_bytes(b"bb")
+    k3 = features_key(proj, proj / "colmap", "COLMAP 4.2.1", False, 1600, "0", None)
+    check("features are reused only while the images stay the same", k1 == k2 != k3)
 check("loop search lies between video pairs and every pair",
       est["sequential"] < est["loop"] <= est["exhaustive"])
 

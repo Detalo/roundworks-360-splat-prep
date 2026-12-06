@@ -242,6 +242,9 @@ input[type=checkbox], input[type=range] { accent-color: var(--ink); }
 .scrub-track { position: relative; height: 22px; }
 .scrub-track input { position: absolute; inset: 0; width: 100%; margin: 0; background: transparent; }
 .scrub-range { position: absolute; top: 9px; height: 4px; background: var(--rule); border-left: 2px solid var(--ink); border-right: 2px solid var(--ink); left: 0; right: 0; }
+.scrub-marks { position: absolute; left: 0; right: 0; top: 0; width: 100%; height: 22px; pointer-events: none; overflow: visible; }
+.scrub-marks .m-used { stroke: var(--ink); stroke-width: 1; }
+.scrub-marks .m-still { stroke: var(--red); stroke-width: 1; stroke-dasharray: 2 2; }
 .scrub-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
 .scrub-row .num { min-width: 7ch; font-weight: 600; }
 .hint { color: var(--ink-3); }

@@ -95,6 +95,7 @@ Use a full path to a new folder, an empty one, or one this tool made before (it 
   splat/                            trainer output (Brush saves halfway and at the end)
   timings.txt                       how long each step of the last run took, with the computer (see Time estimates)
   colmap/timings.json               the same with every amount, for the estimates
+  colmap/features.db                features of the last COLMAP run, reused while the images stay the same
   project.json                      source file and options of the last run
 ```
 
@@ -103,6 +104,12 @@ Brush 0.3 looks for masks in a `masks` folder next to the image's own folder, ma
 View names: `L0` is the front lens, `L1` the back lens. `C` centre, `L`/`R` left/right, `U`/`D` up/down, plus the diagonals in Dense.
 
 Every stage can be re-run on its own: untick Frames to re-run only COLMAP with other settings, or untick both to start training only.
+
+## Several recordings in one model
+
+**Run these stages → Add to the frames already in the project** puts several recordings of the same place into one model: two walks, both directions of a path, or the same place another day. Run the first recording as usual. Then open the next one, set its range and mask, tick the box and run again with the same project folder. The new frames are numbered on (`f00020`, `f00021`, …), each recording keeps its own mask and brightness correction, and `colmap/views.json` lists the recordings under `sources`. Lenses, view layout and image size must be the same, or the run stops with a message. Command line: `--append`. In the queue, an entry with the box ticked keeps its folder instead of getting `_2`.
+
+COLMAP matches all frames together. Video pairs stay within one recording, so the **loop search** is added by itself: it finds the images that look alike across recordings and ties them together. When a recording cannot be tied to the others (no spot both saw), COLMAP builds separate parts and the result says which recording is missing from the model. The pose check checks each recording's camera path and points on its own; the camera's orientation data, and with it the levelling by gravity, is not used for projects with several recordings yet.
 
 ## Using only one lens
 
@@ -156,6 +163,8 @@ The camera's position cannot be taken from the recording: there is no GPS, and p
 **Report.** The **Pose check** button next to *Run log* opens a top view of the walk: COLMAP's points in grey, the camera path in black, and red marks where the check intervened: a dot with a dashed line from the old position for a frame placed again, a cross for a removed one, green for a frame checked again that fits, an ochre ring for one that does not fit but was kept because removing it would take too many. The list beside it names each frame and why. "Up" comes from gravity when the camera recorded its orientation, otherwise from the flattest direction of the path. The data is in `colmap/posecheck.json`; the button also appears when an existing project folder is picked.
 
 Removed frames are left out of `sparse/0`, their images and masks move to `images_removed/`, and `images_removed/removed_frames.txt` lists each frame with its time and the reason. The log and the result line say how many were placed again or removed. Running COLMAP again puts everything back first. Running the Frames stage again deletes `images_removed/`.
+
+**Features kept for the next run:** after COLMAP has found the features, a copy of its database is kept (`colmap/features.db`). Running COLMAP again with the same images, masks, image size, device and COLMAP version takes them over instead of searching again, so trying another matching option or mapper skips that step (on an M1 about a third of the COLMAP time). Running the Frames stage again throws the copy away.
 
 For projects made before the check existed:
 

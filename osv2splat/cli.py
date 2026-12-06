@@ -55,6 +55,8 @@ def main(argv=None):
     ap.add_argument("--steps", type=int, default=30000)
     ap.add_argument("--no-exposure", action="store_true", help="Do not even out exposure over time")
     ap.add_argument("--no-lens-match", action="store_true", help="Do not match the back lens to the front lens")
+    ap.add_argument("--append", action="store_true",
+                    help="Add this recording's frames to those already in the project (several recordings, one model)")
     ap.add_argument("--no-pose-check", action="store_true",
                     help="Keep the COLMAP model as it is; do not place again or remove frames off the camera path")
     a = ap.parse_args(argv)
@@ -78,7 +80,7 @@ def main(argv=None):
             "lut": a.lut, "colour": "custom" if a.lut else colour, "mapper": a.mapper, "matcher": a.matcher, "stages": a.stages.split(","),
             "trainer": a.trainer, "steps": a.steps,
             "match_exposure": not a.no_exposure, "match_lenses": not a.no_lens_match,
-            "pose_check": not a.no_pose_check}
+            "pose_check": not a.no_pose_check, "append": a.append}
     job = start_job(a.osv, a.project, opts, mask)
     last = ""
     while job.thread.is_alive():

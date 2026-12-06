@@ -155,7 +155,7 @@ def match_estimate(views, n, video=False, overlap=8):
 
 
 LOOP_NEIGHBOURS = 50       # loop search: images each image is compared with; ~2/3 become new pairs
-LOOP_NEW_SHARE = 0.65      # measured: 290 images, 100 neighbours -> 64 new pairs per image
+LOOP_NEW_SHARE = 0.55      # measured: 390 images, 50 neighbours -> 28 new pairs per image
 RIG_MIN_FRAMES = 15        # below this the rig is kept fixed; refining needs enough frames
 RIG_MAX_OFFSET = 0.5       # lens offset may be at most half the median step between frames
 RIG_MAX_ROT_DEG = 1.5      # refined view rotations may differ at most this much from the calibration
@@ -235,6 +235,57 @@ def normalise_names(db: Path) -> int:
         return n
     finally:
         con.close()
+
+
+def frame_key_of(name: str) -> str | None:
+    """- 'L0_C/L0_C_f00007.jpg' -> 'f00007'"""
+    m = re.search(r"_(f\d{5})\.jpg$", name)
+    return m.group(1) if m else None
+
+
+def nf_int(n) -> str:
+    return f"{int(n):,}"
+
+
+def features_key(project: Path, work: Path, colmap_line, video, size, gpu, max_features) -> str:
+    """- what the features depend on: the images and masks (file size and time), COLMAP, size, device"""
+    import hashlib
+    h = hashlib.sha1()
+    h.update(repr((colmap_line, video, size, gpu, max_features)).encode())
+    lst = work / "image_list.txt"
+    names = lst.read_text().split() if lst.exists() else sorted(
+        str(p.relative_to(project / "images")) for p in (project / "images").rglob("*.jpg"))
+    for n in names:
+        for p in (project / "images" / n, work / "masks" / f"{n}.png"):
+            try:
+                st = p.stat()
+                h.update(f"{n}|{p.name}|{st.st_size}|{st.st_mtime_ns}".encode())
+            except OSError:
+                h.update(f"{n}|missing".encode())
+    return h.hexdigest()
+
+
+def reuse_features(work: Path, db: Path, key: str) -> dict | None:
+    """- copy the kept features into a fresh database when the key matches; their record, else None"""
+    try:
+        rec = json.loads((work / "features.json").read_text())
+    except (OSError, ValueError):
+        return None
+    src = work / "features.db"
+    if rec.get("key") != key or not src.exists():
+        return None
+    _remove_db(db)
+    shutil.copyfile(src, db)
+    return rec
+
+
+def keep_features(work: Path, db: Path, key: str, gpu: str, images: int):
+    """- a copy of the database right after feature extraction, for the next run"""
+    try:
+        shutil.copyfile(db, work / "features.db")
+        (work / "features.json").write_text(json.dumps({"key": key, "device_flag": gpu, "images": images}))
+    except OSError:
+        (work / "features.json").unlink(missing_ok=True)
 
 
 def count_matched_pairs(db: Path) -> int:
@@ -438,9 +489,20 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
 
     t0 = time.perf_counter()
     timing.begin_step("features")
-    gpu_step(feat_cmd, feat_line, feat_check)
+    # the same images as last time (and the same COLMAP, size and device): take the features found then
+    feat_key = features_key(project, work, _line, video, size, state["gpu"], opts.get("max_features"))
+    reused = reuse_features(work, db, feat_key)
+    if reused:
+        state["gpu"] = reused.get("device_flag", state["gpu"])
+        log("Features: the images are unchanged since the last run, so its features are reused "
+            f"({nf_int(reused.get('images', 0))} images).")
+        stage("features", 1.0, "Features reused")
+    else:
+        gpu_step(feat_cmd, feat_line, feat_check)
+        keep_features(work, db, feat_key, state["gpu"], total_images)
     kp = mean_keypoints(db)
     took("features", t0, images=total_images, out_mp=round(size * size / 1e6, 3), size=size, device=device(),
+         reused=bool(reused),
          keypoints=kp)
 
     # 2) rig
@@ -479,6 +541,11 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
 
     stage("matching", 0, "Matching images…")
     matcher = opts.get("matcher", "sequential")
+    n_sources = len({f.get("source", 0) for f in meta.get("frames", [])})
+    if n_sources > 1 and matcher == "sequential":
+        # video pairs stay inside one recording; only the image search ties the recordings together
+        matcher = "loop"
+        log(f"The project holds {n_sources} recordings: adding the loop search, so they are matched with each other.")
     loop = matcher == "loop"   # Video pairs, then COLMAP's image search for places seen again
     vocab_tree = None
     if loop:
@@ -628,6 +695,17 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
                    "Positions and depth are unreliable with so little movement: record while walking through "
                    "the space and use a longer time range.")
         log("Warning: " + warning)
+    if n_sources > 1:
+        # several recordings: say plainly when one of them did not join the model
+        src_of = {f"f{f['index']:05d}": int(f.get("source", 0)) for f in meta.get("frames", [])}
+        placed = {src_of.get(frame_key_of(n)) for n in read_images_bin(best / "images.bin")}
+        missing = sorted(i + 1 for i in set(src_of.values()) if i not in placed)
+        if missing:
+            w = (f"Recording{'s' if len(missing) > 1 else ''} {', '.join(map(str, missing))} could not be tied to the "
+                 "others: COLMAP found no place they both saw, so the model holds only the rest. Add stretches "
+                 "that show the same spots, or use Every pair.")
+            warning = (warning + " " if warning else "") + w
+            log("Warning: " + w)
 
     t0 = time.perf_counter()
     timing.begin_step("posecheck")

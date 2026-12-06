@@ -71,7 +71,8 @@ def snapshot():
 def add(path, project, opts, mask_png: bytes | None, units, label):
     """- queue one run; returns the entry (with the project folder it will really use)"""
     with _lock:
-        folder = _unique(Path(project).expanduser())
+        # adding to a project's frames needs that very folder; everything else gets its own
+        folder = Path(project).expanduser() if opts.get("append") else _unique(Path(project).expanduser())
         e = {"id": uuid.uuid4().hex[:8], "path": path, "project": str(folder),
              "options": {**opts, "stages": STAGES}, "units": units, "label": label,
              "status": "waiting", "message": "", "job": None, "added": time.time(), "seconds": None}

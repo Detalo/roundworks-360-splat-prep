@@ -140,12 +140,13 @@ def frame_plan(info, opts):
     if use_kf:
         step = max(1, round((1 / kfi) / fps))
         times = [t for t in info.keyframes if start - 1e-6 <= t < end][::step]
-        still = 0
+        still, still_times = 0, []
         if source == "auto" and att is not None and att.accel is not None:
             from .motion import drop_still
             kept = drop_still(att, times, TURN_STEP_360 if info.kind == "osv" else TURN_STEP_VIDEO)
-            still, times = len(times) - len(kept), kept
-        return {"mode": "keyframes", "times": times, "step": step, "count": len(times),
+            keep = set(kept)
+            still, still_times, times = len(times) - len(kept), [t for t in times if t not in keep], kept
+        return {"mode": "keyframes", "times": times, "step": step, "count": len(times), "still_times": still_times,
                 "decoded": sum(1 for t in info.keyframes if start - 1e-6 <= t < end),
                 "rate": round(1 / (kfi * step), 3), "still": still}
     cand = max(1, int(opts.get("candidates") or 3))
@@ -287,10 +288,30 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
     msk_dir = project / "masks"
     cmsk_dir = project / "colmap" / "masks"
     brush_dir = img_dir / "masks"
-    # remove the output of an earlier extraction so old frames and views don't linger
-    for d in (img_dir, msk_dir, cmsk_dir, project / "images_removed"):
-        if d.exists():
-            shutil.rmtree(d)
+    # add to the frames already there (another recording of the same place), or start over
+    prev = None
+    vj = project / "colmap" / "views.json"
+    if opts.get("append") and vj.exists():
+        prev = json.loads(vj.read_text())
+        sig = lambda vs: [(v["name"], v["lens"], v["yaw"], v["pitch"], v["fov"], v["size"]) for v in vs]  # noqa: E731
+        mine = [{"name": m.view.name, "lens": m.view.lens, "yaw": m.view.yaw, "pitch": m.view.pitch,
+                 "fov": m.view.fov, "size": m.view.size} for m in maps]
+        if prev.get("kind") != info.kind or sig(prev.get("views", [])) != sig(mine):
+            raise RuntimeError("The frames already in this project were made with other views (lenses, view layout, "
+                               "image size or mask). Use the same settings to add this recording, or choose a new "
+                               "project folder.")
+        log(f"Adding to the {prev.get('count', 0)} frames already in the project.")
+    else:
+        # remove the output of an earlier extraction so old frames and views don't linger
+        for d in (img_dir, msk_dir, cmsk_dir, project / "images_removed"):
+            if d.exists():
+                shutil.rmtree(d)
+        for f in ("features.db", "features.json"):
+            (project / "colmap" / f).unlink(missing_ok=True)
+    offset = max([f["index"] for f in (prev or {}).get("frames", [])], default=0)
+    sources = (prev or {}).get("sources") or ([{"path": (prev or {}).get("source", "")}] if prev else [])
+    src_i = len(sources)
+    sources = sources + [{"path": info.path, "start": round(start, 3), "end": round(end, 3)}]
     brush_dir.mkdir(parents=True, exist_ok=True)
     for m in maps:
         for d in (img_dir, msk_dir, cmsk_dir):
@@ -428,8 +449,9 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
         return out_idx
 
     def _flush(idx, best):
+        idx += offset
         s, frame, t = best
-        fm = {"index": idx, "time": round(t, 3), "sharpness": round(s, 1)}
+        fm = {"index": idx, "time": round(t, 3), "sharpness": round(s, 1), "source": src_i}
         tables = None
         if leveler is not None or matcher is not None:
             stops = leveler.stops(t) if leveler is not None else np.zeros(2)
@@ -463,18 +485,20 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
     finally:
         pool.shutdown(wait=True)
 
+    all_frames = ((prev or {}).get("frames", []) + frames_meta)
     meta = {
-        "count": count,
+        "count": len(all_frames),
         "kind": info.kind,
+        "sources": sources,
         "views": [{"name": m.view.name, "lens": m.view.lens, "yaw": m.view.yaw, "pitch": m.view.pitch,
                    "fov": m.view.fov, "size": m.view.size, "focal": m.view.focal,
                    "keep": round(m.keep_fraction, 3)} for m in maps],
-        "frames": frames_meta,
+        "frames": all_frames,
     }
     (project / "colmap").mkdir(exist_ok=True)
     (project / "colmap" / "views.json").write_text(json.dumps(meta, indent=1))
     (project / "colmap" / "image_list.txt").write_text("\n".join(
-        f"{m.view.name}/{m.view.name}_f{f['index']:05d}.jpg" for f in frames_meta for m in maps) + "\n")
+        f"{m.view.name}/{m.view.name}_f{f['index']:05d}.jpg" for f in all_frames for m in maps) + "\n")
     log(f"Wrote {count} frames × {len(maps)} views = {count * len(maps)} images.")
     rec = timing.current()
     if rec is not None:
