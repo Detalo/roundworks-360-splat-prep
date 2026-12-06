@@ -1598,7 +1598,7 @@ function modelPickAt(px, py) {
       const k = (v.dist * 0.93) / cv.clientHeight;
       const cy = Math.cos(v.yaw), sy = Math.sin(v.yaw), sp = Math.sin(v.pitch), cp = Math.cos(v.pitch);
       const right = [cy, 0, -sy], up = [-sy * sp, -cp, -cy * sp];
-      v.target = v.target.map((t, i) => t - right[i] * dx * k + up[i] * dy * k);
+      v.target = v.target.map((t, i) => t + right[i] * dx * k + up[i] * dy * k);
     } else {
       v.yaw -= dx * 0.008;
       v.pitch = Math.max(-1.45, Math.min(1.45, v.pitch + dy * 0.008));
