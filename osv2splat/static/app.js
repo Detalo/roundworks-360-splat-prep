@@ -756,7 +756,7 @@ function fmtSpan([lo, hi]) {
 }
 function planAmounts() {
   const p = state.plan;
-  return p && p.pairs ? { frames: p.frames, images: p.images, decoded: p.decoded, in_mp: p.in_mp, frame_mode: p.frame_mode, pairs: p.pairs } : null;
+  return p && p.pairs ? { frames: p.frames, images: p.images, decoded: p.decoded, source: p.source, in_mp: p.in_mp, frame_mode: p.frame_mode, pairs: p.pairs } : null;
 }
 async function refreshEstimate() {
   const tn = $("time-note");

@@ -2,6 +2,16 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0-beta.11 – pre-release
+
+Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.10.
+
+- **Time estimates tuned** with the timing reports sent in (RTX 3060 and M1): mapping and the pose
+  check took longer than estimated, especially with many images, and with *Every frame* the decoding
+  time follows the length of the range (ffmpeg decodes every frame of it). On the M1 runs the estimate
+  now matches; on a long RTX 3060 run with many keypoints it is still low, until the computer has
+  learned its own speed from a finished run.
+
 ## 1.3.0-beta.10 – pre-release
 
 Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.9.

@@ -28,24 +28,30 @@ KEYPOINTS = 6000        # keypoints per image of a textured scene; matching time
 # Built-in rates, seconds per unit, for a computer's first run (later runs learn its own factor).
 # "cpu": M1 MacBook Air (8 cores), COLMAP without CUDA (290 images at 1600 px). "gpu": Ryzen 7 5800X + RTX 3060 12 GB,
 # COLMAP's CUDA build (three timing reports: 462 dark images, 918 images of a furnished room).
-# Units: decode = per decoded video frame and megapixel; write/features = per output image and
-# megapixel; matching = per image pair; mapping = fixed + per image^MAP_EXPONENT; posecheck = per image.
+# Retuned with the timing reports of 1.3.0-beta.1 and beta.9 (942 images on the RTX 3060, 264 on the M1).
+# Units: decode = per decoded video frame and megapixel (every frame / by movement: every frame of the
+# range, since ffmpeg decodes them all); write/features = per output image and megapixel;
+# matching = per image pair; mapping and pose check = fixed + per image^MAP_EXPONENT.
 RATES = {
     "decode": {"keyframes": {"cpu": 0.0046, "gpu": 0.0012}, "every": {"cpu": 0.0019, "gpu": 0.0008}},
+    # per frame of the range: M1 VideoToolbox 0.00048, RTX 3060 0.00046; cpu scaled like "every" (not measured)
+    "decode_source": {"cpu": 0.0011, "gpu": 0.00047},
     "write": 0.007,
     "frames_fixed": 3.0,   # decoder test, mask and view setup
-    "features": {"cpu": 0.105, "gpu": 0.017},
+    "features": {"cpu": 0.08, "gpu": 0.017},
     "matching": {"cpu": 0.0173, "gpu": 0.0099},   # at KEYPOINTS per image
     "loop_per_image": 0.3,    # loop search: looking each image up in the vocabulary tree (M1 CPU, 390 images)
-    "mapping": {"global": {"cpu": 0.0113, "gpu": 0.012}, "incremental": {"cpu": 0.05, "gpu": 0.05}},
+    # global mapping runs mostly on the CPU, so the same rate (M1: 48 and 44 s for 264 images; RTX 3060 run:
+    # 590 s for 942 images with 10,000 keypoints each, older ones far less: it depends on the scene)
+    "mapping": {"global": {"cpu": 0.03, "gpu": 0.03}, "incremental": {"cpu": 0.05, "gpu": 0.05}},
     "mapping_fixed": 3.0,
-    "posecheck": 0.06,
+    "posecheck": 0.02,        # per image^MAP_EXPONENT: placing again and triangulating grow with the model
     "other": 1.0,
     "other_per_image": 0.01,   # model export grows with the model
 }
 # how far off an estimate may be, as (low, high) factors; mapping may fall back and run twice
 SPREAD = {"frames": (0.85, 1.2), "features": (0.85, 1.25), "matching": (0.8, 1.3),
-          "mapping": (0.75, 1.9), "posecheck": (0.8, 1.5), "other": (0.7, 1.5)}
+          "mapping": (0.75, 2.5), "posecheck": (0.8, 1.5), "other": (0.7, 1.5)}
 FRAME_STEPS = ("frames",)
 COLMAP_STEPS = ("features", "matching", "mapping", "posecheck", "other")
 
@@ -202,8 +208,12 @@ def _kind(dev):
 def built_in(name, u) -> float:
     """- seconds the built-in rates give for one step with amounts u"""
     if name == "frames":
-        dec = RATES["decode"]["keyframes" if u.get("mode") == "keyframes" else "every"][_kind(u.get("decoder"))]
-        return RATES["frames_fixed"] + u["decoded"] * u["in_mp"] * dec + u["images"] * u["out_mp"] * RATES["write"]
+        kind = _kind(u.get("decoder"))
+        if u.get("mode") != "keyframes" and u.get("source"):
+            decode = u["source"] * u["in_mp"] * RATES["decode_source"][kind]
+        else:   # keyframes, or a run recorded before the source frames were noted
+            decode = u["decoded"] * u["in_mp"] * RATES["decode"]["keyframes" if u.get("mode") == "keyframes" else "every"][kind]
+        return RATES["frames_fixed"] + decode + u["images"] * u["out_mp"] * RATES["write"]
     if name == "features":
         return u["images"] * u["out_mp"] * RATES["features"][_kind(u.get("device"))]
     if name == "matching":
@@ -215,7 +225,7 @@ def built_in(name, u) -> float:
         rate = RATES["mapping"].get(u.get("mapper"), RATES["mapping"]["global"])[_kind(u.get("device"))]
         return RATES["mapping_fixed"] + rate * u["images"] ** MAP_EXPONENT
     if name == "posecheck":
-        return u["images"] * RATES["posecheck"]
+        return u["images"] ** MAP_EXPONENT * RATES["posecheck"]
     if name == "other":
         return RATES["other"] + RATES["other_per_image"] * u.get("images", 0)
     return 0.0

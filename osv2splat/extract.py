@@ -138,6 +138,7 @@ def frame_plan(info, opts):
             times = movement_plan(att, start, end, 1 / fps, turn, max(0.2, 0.5 / fps))
             return {"mode": "motion", "times": times, "step": None, "count": len(times),
                     "decoded": int((end - start) * min(info.fps, MOTION_DECODE_FPS)),
+                    "source": int((end - start) * info.fps),
                     "rate": round(len(times) / max(end - start, 1e-6), 3), "turn": turn,
                     "walking": att.accel is not None}
     kfi = keyframe_interval(info)
@@ -157,7 +158,9 @@ def frame_plan(info, opts):
                 "rate": round(1 / (kfi * step), 3), "still": still}
     cand = max(1, int(opts.get("candidates") or 3))
     return {"mode": "every", "times": None, "step": None, "count": int(max(0.0, end - start) * fps), "rate": fps,
-            "decoded": int(max(0.0, end - start) * min(info.fps, fps * cand))}
+            "decoded": int(max(0.0, end - start) * min(info.fps, fps * cand)),
+            # ffmpeg decodes every frame of the range to hand over a few, so that sets the time
+            "source": int(max(0.0, end - start) * info.fps)}
 
 
 @functools.lru_cache(maxsize=4)
@@ -619,7 +622,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
     rec = timing.current()
     if rec is not None:
         size = maps[0].view.size
-        rec.add("frames", time.perf_counter() - t_start, decoded=decoded[0], mode=fplan["mode"],
+        rec.add("frames", time.perf_counter() - t_start, decoded=decoded[0], source=fplan.get("source"), mode=fplan["mode"],
                 decoder=decoder, images=count * len(maps), in_mp=round(w * h / 1e6, 2),
                 out_mp=round(size * size / 1e6, 3), size=size)
         timing.facts(input=f"{info.kind.upper()} {w}×{h} decoded, {end - start:.1f} s range, "

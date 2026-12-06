@@ -293,7 +293,12 @@ with tempfile.TemporaryDirectory() as tmp:
     live.add("features", 3 * steps[1]["est"], images=300, out_mp=2.56, device="cpu")
     later = timing.remaining(steps, live, {"extract": 1.0, "colmap": 0.36})
     rest = sum(s["est"] for s in steps[2:])
-    check("time left adapts to a slow step", later > rest and full > later)
+    on_time = timing.Recorder()
+    on_time.add("frames", steps[0]["est"])
+    on_time.add("features", steps[1]["est"], images=300, out_mp=2.56, device="cpu")
+    planned = timing.remaining(steps, on_time, {"extract": 1.0, "colmap": 0.36})
+    check("time left adapts to a slow step", later > rest and later > planned and full > planned,
+          f"full {full:.0f}, on time {planned:.0f}, slow {later:.0f}, rest {rest:.0f}")
 
 
 def pb(field, value):
