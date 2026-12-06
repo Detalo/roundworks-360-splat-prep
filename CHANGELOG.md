@@ -2,6 +2,15 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0-beta.8 – pre-release
+
+Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.7.
+
+- **Adding a recording moved to the project folder.** Once the folder holds frames, a choice under
+  it reads *Frames already here: Replace them | Add this recording*, where the project's frames are
+  shown. It replaces the checkbox under *Run these stages*, which was easy to miss, so frames were
+  replaced by mistake.
+
 ## 1.3.0-beta.7 – pre-release
 
 Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.6.

@@ -97,6 +97,13 @@
           <span class="pathrow"><input type="text" id="project" placeholder="Created next to the recording" spellcheck="false"><button type="button" class="btn btn-quiet btn-sm" data-pick="folder" data-target="project">Browse</button></span>
         </label>
         <p class="note" id="project-state"></p>
+        <div class="field" id="append-row" hidden>Frames already here
+          <div class="seg seg-full" role="radiogroup" aria-label="Frames already in the project" id="append-mode">
+            <button type="button" role="radio" aria-checked="true" data-value="replace">Replace them</button>
+            <button type="button" role="radio" aria-checked="false" data-value="append">Add this recording</button>
+          </div>
+        </div>
+        <p class="note" id="append-note"></p>
       </fieldset>
 
       <fieldset>
@@ -207,9 +214,6 @@
           <label class="check"><input type="checkbox" name="stage" value="extract" checked> Frames</label>
           <label class="check"><input type="checkbox" name="stage" value="colmap" checked> COLMAP</label>
           <label class="check"><input type="checkbox" name="stage" value="train"> Training</label>
-        </div>
-        <div class="checks" id="append-row" hidden>
-          <label class="check"><input type="checkbox" id="append"> Add to the frames already in the project</label>
         </div>
         <p class="note" id="stage-note"></p>
         <p class="note" id="time-note"></p>

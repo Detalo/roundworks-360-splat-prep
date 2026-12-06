@@ -125,7 +125,8 @@ function readOptions() {
     match_exposure: $("match-exposure").checked,
     match_lenses: $("match-lenses").checked,
     pose_check: $("pose-check").checked,
-    append: !$("append-row").hidden && $("append").checked,
+    append: !$("append-row").hidden && segValue("append-mode") === "append"
+      && [...document.querySelectorAll("input[name=stage]:checked")].some((c) => c.value === "extract"),
     measure_quality: $("measure-quality").checked,
     stages,
   };
@@ -854,18 +855,25 @@ function updateNotes() {
 
   const st = readOptions().stages;
   const sn = $("stage-note");
-  $("append-row").hidden = !(st.includes("extract") && state.project && state.project.frames);
+  // the project already has frames: replace them, or add this recording to them
+  const hasFrames = !!(state.project && state.project.frames);
+  $("append-row").hidden = !hasFrames;
+  $("append-mode").querySelectorAll("button").forEach((b) => { b.disabled = !st.includes("extract"); });
+  const adding = hasFrames && st.includes("extract") && segValue("append-mode") === "append";
+  $("append-note").textContent = !hasFrames ? ""
+    : !st.includes("extract") ? "Only matters when Frames runs (under Run these stages)."
+    : adding ? `This recording's frames are added to the ${nf.format(state.project.frames)} here`
+      + (state.project.recordings > 1 ? ` (from ${state.project.recordings} recordings)` : "")
+      + ". Use the same lenses, view layout and image size. COLMAP then matches all of them together, with the loop search."
+    : "";
   const fr = state.plan ? state.plan.frames : null;
   if (!st.length) sn.textContent = "Choose at least one stage.";
   else if (st.includes("extract") && fr !== null && fr < 3) sn.innerHTML = `<span class="bad">Only ${fr} frame${fr === 1 ? "" : "s"} in this range.</span> COLMAP needs at least 3, better 10 or more: choose a longer range or more frames per second.`;
   else if (st.includes("extract") && fr !== null && fr < 10) sn.textContent = `Only ${fr} frames. That is enough for a quick test, but COLMAP is more reliable with 10 or more.`;
   else if (!st.includes("extract") && state.project && !state.project.frames) sn.innerHTML = '<span class="bad">This project has no frames yet.</span> Include Frames.';
   else if (st.includes("train") && !st.includes("colmap") && state.project && !state.project.sparse) sn.innerHTML = '<span class="bad">This project has no COLMAP model yet.</span> Include COLMAP.';
-  else if (st.includes("extract") && state.project && state.project.frames && $("append").checked)
-    sn.textContent = `This recording's frames are added to the ${nf.format(state.project.frames)} already in the project`
-      + (state.project.recordings > 1 ? ` (from ${state.project.recordings} recordings)` : "")
-      + ". Use the same lenses, view layout and image size. COLMAP then matches all of them, with the loop search.";
-  else if (st.includes("extract") && state.project && state.project.frames) sn.textContent = "Frames will be extracted again and replace the existing ones. To add this recording to them instead, tick the box above.";
+  else if (st.includes("extract") && state.project && state.project.frames && segValue("append-mode") === "append") sn.textContent = "";
+  else if (st.includes("extract") && state.project && state.project.frames) sn.textContent = "Frames will be extracted again and replace the existing ones. To keep them and add this recording, choose Add this recording under Project folder.";
   else sn.textContent = "";
 }
 async function refreshProject() {
@@ -1138,6 +1146,10 @@ document.querySelectorAll(".toolbar .seg button").forEach((b) => b.addEventListe
 $("preset").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
   setSeg($("preset"), b.dataset.value);
   schedulePlan(); saveLocal();
+}));
+$("append-mode").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+  setSeg($("append-mode"), b.dataset.value);
+  updateNotes(); updateRunButton();
 }));
 $("lenses").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
   setSeg($("lenses"), b.dataset.value);
@@ -2009,8 +2021,8 @@ const HELP = [
   ["#colmap-device", "Compute on", [
     "<b>GPU if usable</b> uses an NVIDIA card with the COLMAP CUDA build when the build supports the card, and falls back to the CPU automatically otherwise.",
     "<b>CPU only</b> skips the GPU from the start. On the CPU, COLMAP uses at most 4096 features per image, about 5x faster for the same result."]],
-  ["#append", "Add to the frames already in the project", [
-    "Puts several recordings of the same place into one model, e.g. two walks, or the same place at another time. Run the first recording as usual; then open the next one, set its range and mask, tick this box and run again with the same project folder. Each recording keeps its own mask and brightness correction.",
+  ["#append-mode", "Frames already here", [
+    "<b>Replace them</b> extracts the frames again and replaces the ones in this project folder. <b>Add this recording</b> keeps them and adds the open recording's frames: several recordings of the same place in one model, e.g. two walks, or the same place at another time. Run the first recording as usual; then open the next one, set its range and mask, choose Add this recording and run again with the same project folder. Each recording keeps its own mask and brightness correction.",
     "Lenses, view layout and image size must be the same as for the frames already there. COLMAP then matches all frames together and adds the loop search, which ties the recordings to each other. The pose check checks each recording's camera path on its own; the camera's orientation data is not used for projects with several recordings yet."]],
   ["#pose-check", "Check camera poses and points", [
     "After COLMAP, checks every frame's pose, so no frame with a wrong pose ends up as an offset in the splat: its orientation against the one the camera recorded itself (Osmo 360, other DJI cameras, GoPro, phones that store it), its position against the camera path, and how many of COLMAP's points hold it, and how sharp it is. With an Osmo 360 recording it also finds a model that bends over the walk. Afterwards it removes doubtful points, so training does not start from them. The <b>Pose check</b> button below shows what it did.",
