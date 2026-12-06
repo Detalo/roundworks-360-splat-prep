@@ -70,6 +70,31 @@ def lens_chain(decoder, stream, fps_filter, bit_depth):
 COLMAP_MIN_CC = 7.5
 CUDA13_MIN_DRIVER = 580
 
+# COLMAP 4.0.4 is the last Windows CUDA build on CUDA 12 (12.9.1, all-major), so it still holds
+# GPU code for Pascal and Volta. On such cards features and matching run with it, mapping with the
+# tested COLMAP (4.0.4 lacks options the mapping uses). Tested on a Quadro P1000 (6.1).
+OLD_GPU_COLMAP = "4.0.4"
+OLD_GPU_MIN_CC = 6.0
+CUDA12_MIN_DRIVER = 576
+
+
+def old_gpu_colmap_wanted():
+    """- True on Windows with a Pascal or Volta card and a driver new enough for CUDA 12.9"""
+    nv = nvidia_info()
+    cc = nv.get("cc")
+    drv = _num((nv.get("driver") or "").split(".")[0])
+    return bool(IS_WIN and cc is not None and OLD_GPU_MIN_CC <= cc < COLMAP_MIN_CC
+                and drv is not None and drv >= CUDA12_MIN_DRIVER)
+
+
+def old_gpu_colmap():
+    """- colmap.exe of the installed COLMAP 4.0.4 when this card needs it, else None"""
+    if not old_gpu_colmap_wanted():
+        return None
+    from .install import OLD_GPU_DIR
+    exe = OLD_GPU_DIR / "bin" / "colmap.exe"
+    return str(exe) if exe.is_file() else None
+
 
 def _smi():
     smi = shutil.which("nvidia-smi")
@@ -166,6 +191,9 @@ def _colmap_gpu(path):
     has_cuda = bool(re.search(r"with CUDA", line)) or ("CUDA" in line and "without" not in line)
     nv = nvidia_gpu()
     usable, why = nvidia_usable_for_colmap()
+    if nv and not usable and old_gpu_colmap():
+        return line, has_cuda, True, (f"Features and matching run on the GPU ({nv}) with COLMAP {OLD_GPU_COLMAP}, "
+                                      "the last build with code for this card; mapping runs on the CPU.")
     if has_cuda and nv and not usable:
         return line, True, False, f"COLMAP runs on the CPU: {why}."
     if has_cuda and nv:

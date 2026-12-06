@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -137,6 +138,18 @@ def exposure_summary(path):
     return out
 
 
+def _frame_marks(info, body, fplan, cap=3000):
+    """- times of the frames a run will take, and of those left out for standing still, for the timeline"""
+    times = fplan.get("times")
+    if times is None:   # every frame decoded: one output frame per 1/fps, the sharpest near it
+        start = float(body.get("start") or 0)
+        fps = float(body.get("fps") or 1)
+        times = [start + (i + 0.5) / fps for i in range(int(fplan["count"]))]
+    step = max(1, len(times) // cap)
+    return {"times": [round(float(t), 2) for t in times[::step]],
+            "still_times": [round(float(t), 2) for t in (fplan.get("still_times") or [])][:cap]}
+
+
 def _in_mp(info):
     from .extract import frame_size
     w, h = frame_size(info)
@@ -168,7 +181,9 @@ def _clock(sec):
 def estimate_run(body):
     """- time estimate for Frames and COLMAP from the plan's amounts and the run options"""
     from . import timing
-    return timing.estimate(estimate_units(check_options(body.get("options")), body))
+    est = timing.estimate(estimate_units(check_options(body.get("options")), body))
+    est["free"] = timing.disk_free(str(body.get("project") or ""))
+    return est
 
 
 def estimate_units(o, body):
@@ -188,9 +203,11 @@ def estimate_units(o, body):
     use_gpu = colmap_gpu()[2] and o.get("colmap_device") != "cpu"
     size = int(o.get("size") or 1600)
     u = {"stages": o.get("stages") or [], "frames": num("frames"), "images": num("images"),
-         "decoded": num("decoded"), "in_mp": num("in_mp"), "mode": p.get("frame_mode"),
+         "decoded": num("decoded"), "source": num("source") if p.get("source") is not None else None,
+         "extra_source": num("extra_source") if p.get("extra_source") is not None else None,
+         "in_mp": num("in_mp"), "mode": p.get("frame_mode"),
          "decoder": str(body.get("decoder") or "cpu"), "out_mp": size * size / 1e6,
-         "pairs": float(pairs[matcher]), "device": "gpu" if use_gpu else "cpu",
+         "pairs": float(pairs[matcher]), "matcher": matcher, "device": "gpu" if use_gpu else "cpu",
          "mapper": o.get("mapper") or "global", "pose_check": o.get("pose_check", True)}
     return u
 
@@ -211,8 +228,8 @@ def plan(body):
                            "points": [[x0, y0], [x0 + bw, y0], [x0 + bw, y0 + bh], [x0, y0 + bh]]}],
                 "frames": fplan["count"], "images": fplan["count"] * used, "used": used,
                 "pairs": match_estimate([None] * used, fplan["count"], video=True),
-                "decoded": fplan["decoded"], "in_mp": _in_mp(info),
-                "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0),
+                "decoded": fplan["decoded"], "source": fplan.get("source"), "extra_source": fplan.get("extra_source"), "in_mp": _in_mp(info),
+                "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0), "frame_turns": fplan.get("turns", 0),
                 "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
     views = g.make_views(body.get("preset", "standard"), 256, g.lens_indices(body.get("lenses")))
     out = []
@@ -227,10 +244,11 @@ def plan(body):
     fplan = frame_plan(info, body)
     frames = fplan["count"]
     used = sum(1 for v in out if v["used"])
+    marks = _frame_marks(info, body, fplan)
     return {"views": outlines, "frames": frames, "images": frames * used, "used": used,
             "pairs": match_estimate([v for v, o in zip(views, out) if o["used"]], frames),
-            "decoded": fplan["decoded"], "in_mp": _in_mp(info),
-            "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0),
+            "decoded": fplan["decoded"], "source": fplan.get("source"), "extra_source": fplan.get("extra_source"), "in_mp": _in_mp(info), **marks,
+            "frame_mode": fplan["mode"], "frame_rate": fplan["rate"], "frame_still": fplan.get("still", 0), "frame_turns": fplan.get("turns", 0),
             "masked": round(float((mask == 0).mean()), 4) if mask is not None else 0.0}
 
 
@@ -294,6 +312,7 @@ def project_state(project):
         try:
             meta = json.loads(vj.read_text())
             st["frames"] = meta.get("count", 0)
+            st["recordings"] = len({f.get("source", 0) for f in meta.get("frames", [])}) or 1
             st["views"] = len(meta.get("views", []))
         except ValueError:
             pass
@@ -308,6 +327,8 @@ def project_state(project):
             st["report"] = json.loads(pc.read_text())
         except ValueError:
             pass
+    from .quality import eval_dir
+    st["quality"] = eval_dir(p) is not None
     tj = p / "colmap" / "timings.json"
     if tj.exists():
         try:
@@ -429,9 +450,18 @@ class Handler(BaseHTTPRequestHandler):
                                         "update": update_state(),
                                         "presets": {k: {"views": len(v["dirs"]) * 2,
                                                         "fov": v["fov"]} for k, v in g.PRESETS.items()}})
+            if u.path == "/api/versions":
+                from . import versions
+                return self._send(200, versions.report())
             if u.path == "/api/frame":
                 data = preview_jpeg(q["path"], float(q.get("t", 0)), q.get("lut"))
                 return self._send(200, data, "image/jpeg")
+            if u.path == "/api/quality/img":
+                from . import quality
+                proj = Path(q.get("project", "")).expanduser()
+                if not (proj / "colmap" / "views.json").exists():
+                    return self._send(404, {"error": "not a Roundworks project"})
+                return self._send(200, quality.thumb(proj, q.get("name", ""), q.get("kind", "")), "image/jpeg")
             if u.path == "/api/thumb":
                 from . import thumbs
                 ts = thumbs.get(get_info(q["path"]), q.get("lut"), start=False)
@@ -547,6 +577,34 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     return self._send(404, {"error": "not found"})
                 return self._send(200, queue_state())
+            if u.path == "/api/debug":
+                from . import debugreport
+                job = JOBS.get(b.get("id") or "")
+                proj = (b.get("project") or "").strip() or (job.state["project"] if job else "")
+                if job and job.state["status"] == "running":
+                    return self._send(409, {"error": "The run is still going. Make the report when it has finished."})
+                if not proj and not job:
+                    return self._send(400, {"error": "Choose a project first."})
+                st = job.snapshot(0) if job and str(job.project) == str(Path(proj).expanduser()) else None
+                text = debugreport.build(Path(proj).expanduser() if proj else None, st)
+                return self._send(200, {"text": text,
+                                        "name": f"roundworks-debug-{__version__}-{time.strftime('%Y%m%d-%H%M')}.txt"})
+            if u.path == "/api/quality":
+                from . import quality
+                return self._send(200, quality.report(b["project"]) or {"count": 0})
+            if u.path == "/api/automask":
+                from . import automask
+                info = get_info(b["path"])
+                if info.kind != "osv":
+                    raise ValueError("Auto mask works on 360° recordings (.OSV).")
+                start = max(0.0, float(b.get("start") or 0))
+                end = min(info.duration, float(b.get("end") or info.duration))
+                m, share = automask.suggest(info, start, max(end, start), PREVIEW_W, PREVIEW_H)
+                rgba = np.zeros((PREVIEW_H, PREVIEW_W, 4), np.uint8)
+                rgba[..., 3] = m    # the UI's mask: opaque = ignored
+                ok, buf = cv2.imencode(".png", rgba)
+                return self._send(200, {"mask": "data:image/png;base64," + base64.b64encode(buf.tobytes()).decode(),
+                                        "share": round(share, 4)})
             if u.path == "/api/model3d":
                 return self._send(200, model_3d(b["project"]))
             if u.path == "/api/run":

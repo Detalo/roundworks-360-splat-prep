@@ -31,6 +31,7 @@ UA = "Roundworks-installer"
 TOOLS_DIR = (Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "OSV2Splat" / "tools"
              if IS_WIN else CONFIG_DIR / "tools")
 BRUSH_MAC_DIR = Path.home() / "Applications" / "Brush"
+OLD_GPU_DIR = TOOLS_DIR / "colmap-cuda12"   # COLMAP 4.0.4 for Pascal/Volta cards, see gpu.OLD_GPU_COLMAP
 
 
 # ---------------------------------------------------------------- helpers
@@ -38,9 +39,10 @@ def say(msg=""):
     print(msg, flush=True)
 
 
-def latest_assets(repo):
-    """- (tag, files) of a repository's latest GitHub release"""
-    req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/latest",
+def latest_assets(repo, tag=None):
+    """- (tag, files) of a GitHub release: the given tag, else the latest"""
+    where = f"tags/{tag}" if tag else "latest"
+    req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/{where}",
                                  headers={"User-Agent": UA, "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         data = json.load(r)
@@ -189,12 +191,13 @@ def plan():
                 steps.append(dict(key="ffmpeg", label="FFmpeg", action="manual",
                                   detail=HOMEBREW_HINT + "\n    then:  brew install ffmpeg"))
         if missing["colmap"]:
-            if b:
-                steps.append(dict(key="colmap", label="COLMAP", action="brew install colmap",
-                                  run=lambda: subprocess.run([b, "install", "colmap"], check=True)))
-            elif platform.machine() == "arm64":
+            if platform.machine() == "arm64":
+                # COLMAP's own build in the tested version; Homebrew would install whatever is newest
                 steps.append(_github("colmap", "COLMAP", "colmap/colmap", lambda a: pick(a, r"colmap-arm64-macos\.zip"),
                                      TOOLS_DIR / "colmap", ["colmap"]))
+            elif b:
+                steps.append(dict(key="colmap", label="COLMAP", action="brew install colmap",
+                                  run=lambda: subprocess.run([b, "install", "colmap"], check=True)))
             else:
                 steps.append(dict(key="colmap", label="COLMAP", action="manual",
                                   detail=HOMEBREW_HINT + "\n    then:  brew install colmap"))
@@ -223,9 +226,14 @@ def plan():
             steps.append(dict(key="lichtfeld", label="LichtFeld Studio", action="manual",
                               detail="optional. Get the Windows build from https://github.com/MrNeRF/LichtFeld-Studio "
                                      "(needs an NVIDIA GPU, driver 570+), then set its path under Programs."))
-        from .gpu import nvidia_info, nvidia_usable_for_colmap
+        from .gpu import OLD_GPU_COLMAP, nvidia_info, nvidia_usable_for_colmap, old_gpu_colmap, old_gpu_colmap_wanted
         usable, why = nvidia_usable_for_colmap()
-        if not nvidia_info():
+        if old_gpu_colmap_wanted():
+            if not old_gpu_colmap():
+                steps.append(_github("colmap_cuda12", f"COLMAP {OLD_GPU_COLMAP} (CUDA 12, features and matching on your GPU)",
+                                     "colmap/colmap", lambda a: pick(a, r"colmap-x64-windows-cuda\.zip"),
+                                     OLD_GPU_DIR, ["colmap.exe"], tag=OLD_GPU_COLMAP, keep=False))
+        elif not nvidia_info():
             steps.append(dict(key="driver", label="NVIDIA driver", action="skip",
                               detail="no NVIDIA GPU found. COLMAP runs on the CPU, train with Brush."))
         elif not usable:
@@ -248,11 +256,15 @@ HOMEBREW_HINT = ("Homebrew is not installed (it needs your password, so it is no
                  '    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"')
 
 
-def _github(key, label, repo, chooser, dest, exe_names, also=None):
-    """- step that downloads, checks and unpacks a program from a GitHub release"""
+def _github(key, label, repo, chooser, dest, exe_names, also=None, tag=None, keep=True):
+    """- step that downloads, checks and unpacks a program from a GitHub release
+    - COLMAP and Brush: the release this Roundworks was tested with (versions.TESTED), else the latest
+    - tag: this release instead; keep=False: found by its folder, not saved as the program's path"""
+    from .versions import TESTED
     step = dict(key=key, label=label, action="download", repo=repo)
+    pinned = tag or TESTED.get(key, (None, None))[1]
     try:
-        tag, assets = latest_assets(repo)
+        tag, assets = latest_assets(repo, pinned)
         asset = chooser(assets)
     except OSError as e:
         step.update(action="manual", detail=f"could not reach GitHub ({e}). Check the internet connection.")
@@ -262,6 +274,7 @@ def _github(key, label, repo, chooser, dest, exe_names, also=None):
         return step
     sha = expected_sha256(asset)
     step["detail"] = (f"{asset['name']} ({asset['size'] >> 20} MB, {repo} {tag}, "
+                      + ("tested version, " if pinned else "")
                       + ("SHA-256 checked)" if sha else "no published checksum)"))
 
     def run():
@@ -277,7 +290,8 @@ def _github(key, label, repo, chooser, dest, exe_names, also=None):
             raise RuntimeError(f"{label}: {', '.join(exe_names)} not found in the download")
         if not IS_WIN:
             exe.chmod(exe.stat().st_mode | 0o111)
-        remember(key, exe)
+        if keep:
+            remember(key, exe)
         if also:
             other = find_file(dest, also[1])
             if other:

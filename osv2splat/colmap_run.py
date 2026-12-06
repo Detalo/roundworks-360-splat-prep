@@ -9,7 +9,6 @@
 """
 from __future__ import annotations
 
-import functools
 import json
 import re
 import shutil
@@ -24,7 +23,7 @@ import numpy as np
 
 from . import geometry as g, timing
 from .extract import MIN_FRAMES, Cancelled
-from .gpu import colmap_gpu
+from .gpu import OLD_GPU_COLMAP, colmap_gpu, old_gpu_colmap
 from .tools import tool_env, tool_path, utf8
 
 PROGRESS_RE = re.compile(r"\[(\d+)/(\d+)\]")
@@ -150,9 +149,12 @@ def match_estimate(views, n, video=False, overlap=8):
     """- image pairs each matching option compares; matching time grows with these"""
     images = n * len(views)
     fast = images * 10 if video else count_pairs(views, n, overlap)
-    return {"sequential": fast, "exhaustive": images * (images - 1) // 2}
+    loop = fast + int(images * min(LOOP_NEIGHBOURS, max(0, images - 1)) * LOOP_NEW_SHARE)
+    return {"sequential": fast, "loop": min(loop, images * (images - 1) // 2), "exhaustive": images * (images - 1) // 2}
 
 
+LOOP_NEIGHBOURS = 50       # loop search: images each image is compared with; ~2/3 become new pairs
+LOOP_NEW_SHARE = 0.55      # measured: 390 images, 50 neighbours -> 28 new pairs per image
 RIG_MIN_FRAMES = 15        # below this the rig is kept fixed; refining needs enough frames
 RIG_MAX_OFFSET = 0.5       # lens offset may be at most half the median step between frames
 RIG_MAX_ROT_DEG = 1.5      # refined view rotations may differ at most this much from the calibration
@@ -232,6 +234,69 @@ def normalise_names(db: Path) -> int:
         return n
     finally:
         con.close()
+
+
+def frame_key_of(name: str) -> str | None:
+    """- 'L0_C/L0_C_f00007.jpg' -> 'f00007'"""
+    m = re.search(r"_(f\d{5})\.jpg$", name)
+    return m.group(1) if m else None
+
+
+def nf_int(n) -> str:
+    return f"{int(n):,}"
+
+
+def features_key(project: Path, work: Path, colmap_line, video, size, gpu, max_features) -> str:
+    """- what the features depend on: the images and masks (file size and time), COLMAP, size, device"""
+    import hashlib
+    h = hashlib.sha1()
+    h.update(repr((colmap_line, video, size, gpu, max_features)).encode())
+    lst = work / "image_list.txt"
+    names = lst.read_text().split() if lst.exists() else sorted(
+        str(p.relative_to(project / "images")) for p in (project / "images").rglob("*.jpg"))
+    for n in names:
+        for p in (project / "images" / n, work / "masks" / f"{n}.png"):
+            try:
+                st = p.stat()
+                h.update(f"{n}|{p.name}|{st.st_size}|{st.st_mtime_ns}".encode())
+            except OSError:
+                h.update(f"{n}|missing".encode())
+    return h.hexdigest()
+
+
+def reuse_features(work: Path, db: Path, key: str) -> dict | None:
+    """- copy the kept features into a fresh database when the key matches; their record, else None"""
+    try:
+        rec = json.loads((work / "features.json").read_text())
+    except (OSError, ValueError):
+        return None
+    src = work / "features.db"
+    if rec.get("key") != key or not src.exists():
+        return None
+    _remove_db(db)
+    shutil.copyfile(src, db)
+    return rec
+
+
+def keep_features(work: Path, db: Path, key: str, gpu: str, images: int):
+    """- a copy of the database right after feature extraction, for the next run"""
+    try:
+        shutil.copyfile(db, work / "features.db")
+        (work / "features.json").write_text(json.dumps({"key": key, "device_flag": gpu, "images": images}))
+    except OSError:
+        (work / "features.json").unlink(missing_ok=True)
+
+
+def count_matched_pairs(db: Path) -> int:
+    """- image pairs COLMAP has compared so far (0 if unknown)"""
+    try:
+        con = sqlite3.connect(str(db))
+        try:
+            return int(con.execute("SELECT COUNT(*) FROM matches").fetchone()[0])
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return 0
 
 
 def mean_keypoints(db: Path) -> float | None:
@@ -330,7 +395,14 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
         gpu_note = "COLMAP runs on the CPU (chosen in the settings)."
     gpu = "1" if use_gpu else "0"
     log(gpu_note)
-    _run = functools.partial(run_cmd, env=env)
+    # Pascal/Volta cards: features and matching with COLMAP 4.0.4 on the GPU, the rest with the tested COLMAP
+    helper = old_gpu_colmap() if use_gpu else None
+
+    def exe(gpu):
+        return helper if helper and gpu == "1" else colmap
+
+    def _run(cmd, *a, **k):
+        return run_cmd(cmd, *a, env=None if helper and cmd[0] == helper else env, **k)
     state = {"gpu": gpu}
     t_all = time.perf_counter()
     rec = timing.current()
@@ -398,7 +470,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     stage("features", 0, "Finding features…")
     def feat_cmd(gpu):
         _remove_db(db)  # a failed GPU attempt leaves a half-filled database behind
-        cmd = [colmap, "feature_extractor",
+        cmd = [exe(gpu), "feature_extractor",
                "--database_path", db, "--image_path", project / "images",
                *(["--ImageReader.camera_model", "SIMPLE_RADIAL", "--ImageReader.single_camera", "1"] if video else
                  ["--ImageReader.camera_model", "PINHOLE", "--ImageReader.single_camera_per_folder", "1",
@@ -423,9 +495,20 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
 
     t0 = time.perf_counter()
     timing.begin_step("features")
-    gpu_step(feat_cmd, feat_line, feat_check)
+    # the same images as last time (and the same COLMAP, size and device): take the features found then
+    feat_key = features_key(project, work, _line + (" + " + helper if helper else ""), video, size, state["gpu"], opts.get("max_features"))
+    reused = reuse_features(work, db, feat_key)
+    if reused:
+        state["gpu"] = reused.get("device_flag", state["gpu"])
+        log("Features: the images are unchanged since the last run, so its features are reused "
+            f"({nf_int(reused.get('images', 0))} images).")
+        stage("features", 1.0, "Features reused")
+    else:
+        gpu_step(feat_cmd, feat_line, feat_check)
+        keep_features(work, db, feat_key, state["gpu"], total_images)
     kp = mean_keypoints(db)
     took("features", t0, images=total_images, out_mp=round(size * size / 1e6, 3), size=size, device=device(),
+         reused=bool(reused),
          keypoints=kp)
 
     # 2) rig
@@ -447,7 +530,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
             log("Rig check: " + msg)
         stage("rig", 0, "Configuring rig…")
         try:
-            _run([colmap, "rig_configurator", "--database_path", db, "--rig_config_path", work / "rig.json"],
+            _run([exe(state["gpu"]), "rig_configurator", "--database_path", db, "--rig_config_path", work / "rig.json"],
                  log, cancel)
         except RuntimeError as e:
             # without the rig COLMAP still works, only less robustly: keep going and say so clearly
@@ -464,6 +547,16 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
 
     stage("matching", 0, "Matching images…")
     matcher = opts.get("matcher", "sequential")
+    n_sources = len({f.get("source", 0) for f in meta.get("frames", [])})
+    if n_sources > 1 and matcher == "sequential":
+        # video pairs stay inside one recording; only the image search ties the recordings together
+        matcher = "loop"
+        log(f"The project holds {n_sources} recordings: adding the loop search, so they are matched with each other.")
+    loop = matcher == "loop"   # Video pairs, then COLMAP's image search for places seen again
+    vocab_tree = None
+    if loop:
+        from .vocab import ensure as ensure_vocab
+        vocab_tree = ensure_vocab(log)   # before matching, so a failed download costs no time
     if video and matcher != "exhaustive":
         matcher = "video"  # COLMAP's own sequential matcher: each frame with its next neighbours
     elif matcher != "exhaustive":
@@ -473,17 +566,36 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
 
     def match_cmd(gpu):
         if matcher == "exhaustive":
-            return [colmap, "exhaustive_matcher", "--database_path", db, "--FeatureMatching.use_gpu", gpu]
+            return [exe(gpu), "exhaustive_matcher", "--database_path", db, "--FeatureMatching.use_gpu", gpu]
         if matcher == "video":
-            return [colmap, "sequential_matcher", "--database_path", db, "--FeatureMatching.use_gpu", gpu,
+            return [exe(gpu), "sequential_matcher", "--database_path", db, "--FeatureMatching.use_gpu", gpu,
                     "--SequentialMatching.overlap", str(int(opts.get("overlap", 10)))]
-        return [colmap, "matches_importer", "--database_path", db, "--FeatureMatching.use_gpu", gpu,
+        return [exe(gpu), "matches_importer", "--database_path", db, "--FeatureMatching.use_gpu", gpu,
                 "--match_list_path", work / "pairs.txt", "--match_type", "pairs"]
 
     t0 = time.perf_counter()
     timing.begin_step("matching")
     gpu_step(match_cmd, match_line)
-    n_pairs = (total_images * (total_images - 1) // 2 if matcher == "exhaustive"
+    if loop:
+        n_look = min(LOOP_NEIGHBOURS, max(1, total_images - 1))
+
+        def loop_line(line):
+            m = PROGRESS_RE.search(line)
+            if m:
+                i, n = int(m.group(1)), int(m.group(2))
+                stage("matching", i / max(1, n), f"Loop search: image {i} of {n}")
+
+        log(f"Loop search: each image is compared with the {n_look} that look most alike, wherever they are "
+            "in the recording.")
+        before = count_matched_pairs(db)
+        # the tested COLMAP, on the CPU with the helper: its vocabulary tree is made for that version
+        gpu_step(lambda gpu: [colmap, "vocab_tree_matcher", "--database_path", db,
+                              "--FeatureMatching.use_gpu", "0" if helper else gpu,
+                              "--VocabTreeMatching.vocab_tree_path", vocab_tree,
+                              "--VocabTreeMatching.num_images", str(n_look)], loop_line)
+        after = count_matched_pairs(db)
+        log(f"Loop search added {max(0, after - before)} image pairs ({after} in all).")
+    n_pairs = (count_matched_pairs(db) if loop else total_images * (total_images - 1) // 2 if matcher == "exhaustive"
                else total_images * 10 if matcher == "video" else len(pairs))
     took("matching", t0, pairs=n_pairs, matcher=matcher, images=total_images, device=device(), keypoints=kp)
 
@@ -519,6 +631,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     lens = "1" if video else "0"  # the Osmo's lenses are calibrated; a plain video's lens is only estimated
 
     def map_cmd(gpu):
+        gpu = "0" if helper else gpu   # the mapping runs with the tested COLMAP, which has no code for this card
         mapper_state["calls"] = mapper_state.get("calls", 0) + 1
         refine = refine_state["refine"]
         for d_ in raw.iterdir():
@@ -577,7 +690,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
         best, reg, n_models = map_and_pick()
         check = analyze_model(best, views)
     took("mapping", t0, images=total_images, mapper=mapper_state["mapper"], attempts=mapper_state.get("calls", 1),
-         device=device())
+         device="cpu" if helper else device())
     if video:
         log("Camera: one lens, focal length and distortion estimated by COLMAP.")
     elif rig_warning:
@@ -591,6 +704,17 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
                    "Positions and depth are unreliable with so little movement: record while walking through "
                    "the space and use a longer time range.")
         log("Warning: " + warning)
+    if n_sources > 1:
+        # several recordings: say plainly when one of them did not join the model
+        src_of = {f"f{f['index']:05d}": int(f.get("source", 0)) for f in meta.get("frames", [])}
+        placed = {src_of.get(frame_key_of(n)) for n in read_images_bin(best / "images.bin")}
+        missing = sorted(i + 1 for i in set(src_of.values()) if i not in placed)
+        if missing:
+            w = (f"Recording{'s' if len(missing) > 1 else ''} {', '.join(map(str, missing))} could not be tied to the "
+                 "others: COLMAP found no place they both saw, so the model holds only the rest. Add stretches "
+                 "that show the same spots, or use Every pair.")
+            warning = (warning + " " if warning else "") + w
+            log("Warning: " + w)
 
     t0 = time.perf_counter()
     timing.begin_step("posecheck")
@@ -627,7 +751,8 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     if rec is not None:
         rec.add("other", time.perf_counter() - t_all - sum(timed))
         timing.facts(colmap=f"{(_line or 'COLMAP').split('(')[0].replace('COLMAP', '').strip() or '?'} ({'CUDA build' if _cuda else 'no CUDA'}), "
-                            f"ran on the {device().upper()}")
+                            + (f"features and matching with {OLD_GPU_COLMAP} on the GPU, mapping on the CPU"
+                               if helper and device() == "gpu" else f"ran on the {device().upper()}"))
     if rig_warning:
         warning = rig_warning + (" " + warning if warning else "")
     return {"registered": reg, "total": total_images, "points": pts, "models": n_models,

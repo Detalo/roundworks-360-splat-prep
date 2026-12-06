@@ -125,6 +125,9 @@ function readOptions() {
     match_exposure: $("match-exposure").checked,
     match_lenses: $("match-lenses").checked,
     pose_check: $("pose-check").checked,
+    append: !$("append-row").hidden && segValue("append-mode") === "append"
+      && [...document.querySelectorAll("input[name=stage]:checked")].some((c) => c.value === "extract"),
+    measure_quality: $("measure-quality").checked,
     stages,
   };
 }
@@ -152,6 +155,7 @@ function applyOptions(o) {
   if (o.max_res != null) $("max-res").value = String(o.max_res);
   if (o.match_lenses != null) $("match-lenses").checked = o.match_lenses;
   if (o.pose_check != null) $("pose-check").checked = o.pose_check;
+  if (o.measure_quality != null) $("measure-quality").checked = o.measure_quality;
   if (o.stages) document.querySelectorAll("input[name=stage]").forEach((c) => { c.checked = o.stages.includes(c.value); });
 }
 
@@ -683,7 +687,25 @@ function updateRange() {
   r.style.left = `${(s / d) * 100}%`;
   r.style.right = `${100 - (e / d) * 100}%`;
 }
+// a tick on the timeline for every frame the run will take; dashed red ones are left out for standing still
+function drawFrameMarks() {
+  const svg = $("scrub-marks");
+  svg.replaceChildren();
+  const p = state.plan;
+  if (!p || !state.info || !p.times) return;
+  const d = state.info.duration || 1;
+  const w = svg.clientWidth || 1000;
+  svg.setAttribute("viewBox", `0 0 ${w} 22`);
+  const path = (ts, y0, y1) => ts.map((t) => { const x = ((t / d) * w).toFixed(1); return `M${x} ${y0}V${y1}`; }).join("");
+  const used = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  used.setAttribute("class", "m-used"); used.setAttribute("d", path(p.times, 1, 8));
+  const still = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  still.setAttribute("class", "m-still"); still.setAttribute("d", path(p.still_times || [], 1, 8));
+  svg.append(used, still);
+}
+new ResizeObserver(() => drawFrameMarks()).observe($("scrub-marks"));
 function updateStrip() {
+  drawFrameMarks();
   const p = state.plan;
   $("d-frames").textContent = p ? nf.format(p.frames) : "–";
   $("d-views").textContent = p ? `${p.used} / ${p.views.length}` : "–";
@@ -691,8 +713,8 @@ function updateStrip() {
   $("d-images").textContent = p ? nf.format(p.images) : "–";
 }
 // matching time grows with the number of image pairs; the plan counts them for each option
-function timesSlower(pairs) {
-  const r = pairs.exhaustive / Math.max(1, pairs.sequential);
+function timesSlower(pairs, key = "exhaustive") {
+  const r = pairs[key] / Math.max(1, pairs.sequential);
   if (r < 1.5) return "about as long";
   return `~${nf.format(r >= 100 ? Math.round(r / 10) * 10 : Math.round(r))}× as long`;
 }
@@ -700,17 +722,23 @@ function updateMatcherEstimate() {
   const pairs = state.plan && state.plan.pairs;
   const sel = $("matcher");
   const every = sel.querySelector('option[value="exhaustive"]');
+  const loop = sel.querySelector('option[value="loop"]');
   const mn = $("matcher-note");
   if (!pairs || !pairs.sequential) {
     every.textContent = "Every pair (much slower)";
+    loop.textContent = "Video pairs + loop search";
     mn.textContent = "";
     return;
   }
   every.textContent = `Every pair (${timesSlower(pairs)})`;
+  loop.textContent = `Video pairs + loop search (${timesSlower(pairs, "loop")})`;
   mn.innerHTML = sel.value === "exhaustive"
     ? `Every pair compares <b>${nf.format(pairs.exhaustive)}</b> image pairs instead of ${nf.format(pairs.sequential)}: `
       + `matching takes ${timesSlower(pairs)} as Video pairs. The gap grows with the square of the image count.`
-    : "If the splat shows ghosts or doubled objects, try <b>Every pair</b>.";
+    : sel.value === "loop"
+      ? `About <b>${nf.format(pairs.loop)}</b> image pairs instead of ${nf.format(pairs.sequential)}: the loop search ties places `
+        + "you walked past more than once, and what the front and back lens both saw. Downloads COLMAP's 72 MB vocabulary tree on first use."
+      : "If the splat shows ghosts or doubled objects, try <b>Video pairs + loop search</b>, then <b>Every pair</b>.";
 }
 // time estimate for Frames and COLMAP: built-in rates, refined by this computer's finished runs
 let estimateTimer;
@@ -728,7 +756,7 @@ function fmtSpan([lo, hi]) {
 }
 function planAmounts() {
   const p = state.plan;
-  return p && p.pairs ? { frames: p.frames, images: p.images, decoded: p.decoded, in_mp: p.in_mp, frame_mode: p.frame_mode, pairs: p.pairs } : null;
+  return p && p.pairs ? { frames: p.frames, images: p.images, decoded: p.decoded, source: p.source, extra_source: p.extra_source, in_mp: p.in_mp, frame_mode: p.frame_mode, pairs: p.pairs } : null;
 }
 async function refreshEstimate() {
   const tn = $("time-note");
@@ -737,16 +765,21 @@ async function refreshEstimate() {
   if (!p || !p.pairs || !o.stages.some((k) => k === "extract" || k === "colmap")) { tn.textContent = ""; return; }
   try {
     const e = await api("/api/estimate", {
-      options: o, decoder: state.info && state.info.decoder,
+      options: o, decoder: state.info && state.info.decoder, project: $("project").value.trim(),
       plan: planAmounts(),
     });
     const parts = [];
     if (e.frames) parts.push(`Frames ${fmtSpan(e.frames)}`);
     if (e.colmap) parts.push(`COLMAP ${fmtSpan(e.colmap)}`);
-    tn.innerHTML = parts.length
+    const gb = (b) => `${(b / 1e9).toFixed(b < 10e9 ? 1 : 0)} GB`;
+    const tight = e.free != null && e.disk > 0.9 * e.free;
+    tn.innerHTML = (parts.length
       ? `Estimated time: <b class="nb">${parts.join('</b>, <b class="nb">')}</b>.`
         + (e.learned ? "" : " Rough until a run on this computer has finished; it learns from every run.")
-      : "";
+      : "")
+      + (e.disk ? (tight
+        ? ` <span class="bad">Not enough disk space: the project needs about ${gb(e.disk)}, ${gb(e.free)} are free on that drive.</span>`
+        : ` Needs about ${gb(e.disk)} on disk.`) : "");
   } catch (err) { tn.textContent = ""; }
 }
 function toolInfo(key) { return state.status && state.status.tools[key]; }
@@ -782,21 +815,26 @@ function updateNotes() {
   const fn = $("frame-note");
   const fsrc = $("frame-source").value;
   if (state.plan && state.plan.frame_mode === "motion") {
-    $("candidates").disabled = true;
+    $("cand-row").hidden = true;
     fn.textContent = `${fsrc === "auto" ? "Auto: " : ""}frames by movement, from the camera's motion data: `
       + `one per ${(1 / (Number($("fps").value) || 1)).toFixed(1).replace(/\.0$/, "")} s of walking, more while turning, `
       + `none while standing. The sharpest frame near each moment is kept.`;
   } else if (state.plan && state.plan.frame_mode) {
     const kf = state.plan.frame_mode === "keyframes";
-    $("candidates").disabled = kf;
+    $("cand-row").hidden = kf;   // keyframes: nothing to choose between
     const rate = state.plan.frame_rate;
     const still = state.plan.frame_still || 0;
+    const turns = state.plan.frame_turns || 0;
     fn.textContent = kf
-      ? `${fsrc === "auto" ? "Auto: " : ""}only keyframes are decoded, ${rate} per second. About 4× faster; no sharpest-of choice.`
+      ? `${fsrc === "auto" ? "Auto: " : ""}only keyframes are decoded, ${rate} per second. About 4× faster; a blurred keyframe is swapped for the sharpest frame near it.`
         + (still ? ` ${still} taken while standing still are left out (camera's motion data).` : "")
+        + (turns ? ` ${turns} added between keyframes where the camera turns fast.` : "")
       : `${fsrc === "auto" ? "Auto: " : ""}every frame is decoded and the sharpest of ${$("candidates").value} is kept. Slower, but any frame rate.`
         + (fsrc === "keyframes" ? " This file has no usable keyframe index." : "");
-  } else fn.textContent = fsrc === "keyframes" ? "Keyframes only: fast, at most one per second on the Osmo 360." : "";
+  } else {
+    $("cand-row").hidden = fsrc === "keyframes" || fsrc === "motion";
+    fn.textContent = fsrc === "keyframes" ? "Keyframes only: fast, at most one per second on the Osmo 360." : "";
+  }
 
   const lc = segValue("lenses") || "both";
   $("match-lenses").disabled = lc !== "both";  // nothing to match with a single lens
@@ -822,26 +860,40 @@ function updateNotes() {
 
   const st = readOptions().stages;
   const sn = $("stage-note");
+  // the project already has frames: replace them, or add this recording to them
+  const hasFrames = !!(state.project && state.project.frames);
+  $("append-row").hidden = !hasFrames;
+  $("append-mode").querySelectorAll("button").forEach((b) => { b.disabled = !st.includes("extract"); });
+  const adding = hasFrames && st.includes("extract") && segValue("append-mode") === "append";
+  $("append-note").textContent = !hasFrames ? ""
+    : !st.includes("extract") ? "Only matters when Frames runs (under Run these stages)."
+    : adding ? `This recording's frames are added to the ${nf.format(state.project.frames)} here`
+      + (state.project.recordings > 1 ? ` (from ${state.project.recordings} recordings)` : "")
+      + ". Use the same lenses, view layout and image size. COLMAP then matches all of them together, with the loop search."
+    : "";
   const fr = state.plan ? state.plan.frames : null;
   if (!st.length) sn.textContent = "Choose at least one stage.";
   else if (st.includes("extract") && fr !== null && fr < 3) sn.innerHTML = `<span class="bad">Only ${fr} frame${fr === 1 ? "" : "s"} in this range.</span> COLMAP needs at least 3, better 10 or more: choose a longer range or more frames per second.`;
   else if (st.includes("extract") && fr !== null && fr < 10) sn.textContent = `Only ${fr} frames. That is enough for a quick test, but COLMAP is more reliable with 10 or more.`;
   else if (!st.includes("extract") && state.project && !state.project.frames) sn.innerHTML = '<span class="bad">This project has no frames yet.</span> Include Frames.';
   else if (st.includes("train") && !st.includes("colmap") && state.project && !state.project.sparse) sn.innerHTML = '<span class="bad">This project has no COLMAP model yet.</span> Include COLMAP.';
-  else if (st.includes("extract") && state.project && state.project.frames) sn.textContent = "Frames will be extracted again and replace the existing ones.";
+  else if (st.includes("extract") && state.project && state.project.frames && segValue("append-mode") === "append") sn.textContent = "";
+  else if (st.includes("extract") && state.project && state.project.frames) sn.textContent = `Replaces the ${nf.format(state.project.frames)} frames in the project (see Frames already here).`;
   else sn.textContent = "";
 }
 async function refreshProject() {
   const p = $("project").value.trim();
   const out = $("project-state");
   state.project = null;
-  if (!p) { out.textContent = ""; setReport(null); setTimings(null); setModelAvailable(false); updateNotes(); return; }
+  if (!p) { out.textContent = ""; setReport(null); setTimings(null); setModelAvailable(false); $("btn-quality").hidden = true; updateNotes(); return; }
   try {
     const s = await api("/api/project", { project: p });
     state.project = s;
     setReport(s.report);
     if (!(state.jobState && state.jobState.status === "running")) setTimings(s.timings || null);
     setModelAvailable(!!s.sparse);
+    $("btn-quality").hidden = !s.quality;
+    if (!s.quality) setQualityOpen(false);
     if (model.project === p) model.data = null;   // the model may have changed
     if (!s.exists) out.textContent = "New folder, created on Run.";
     else if (!s.frames) out.textContent = "Folder exists, no frames yet.";
@@ -982,6 +1034,7 @@ function rebuildLog() {
   appendLog(state.log, false);
 }
 function finishJob(s) {
+  if (s.status === "done" && s.result && s.result.train && $("measure-quality").checked) watchTraining();
   setTimings(s.timings || null);
   if (s.status === "done") { model.data = null; refreshProject(); }   // new model: 3D button, fresh data
   scheduleEstimate();  // a finished run has just taught the estimate
@@ -1033,11 +1086,31 @@ function renderTools() {
     const optional = key === "brush" || key === "lichtfeld";
     st.className = "state" + (!t.found && !optional ? " missing" : "");
     st.textContent = t.found ? (t.version ? t.version.replace(/\(.*$/, "").trim() : "found") : optional ? "not found (optional)" : "missing";
+    // installed against tested version, and a newer release when there is one (shown, never installed)
+    const v = state.versions && state.versions[key];
+    let ver = null;
+    if (t.found && v && v.tested) {
+      ver = document.createElement("span");
+      ver.className = "ver";
+      const inst = v.installed || "?";
+      ver.append(v.untested ? `${inst}, tested with ${v.tested}` : `${inst}, tested`);
+      if (v.newer_available) {
+        ver.append(" · ");
+        const a = document.createElement("a");
+        a.href = v.releases; a.target = "_blank"; a.rel = "noopener";
+        a.textContent = `${v.latest} available`;
+        a.title = "Newer than the version Roundworks was tested with. Roundworks installs the tested one; a newer one may work, or may not.";
+        ver.append(a);
+      }
+      st.textContent = t.label === "COLMAP" && t.version && /with CUDA/i.test(t.version) ? "CUDA build" : "found";
+    }
     const inp = document.createElement("input");
     inp.type = "text"; inp.dataset.tool = key; inp.spellcheck = false;
     inp.value = (s.settings.paths && s.settings.paths[key]) || "";
     inp.placeholder = t.path || "Path to the program";
-    row.append(name, st, inp);
+    row.append(name, st);
+    if (ver) row.append(ver);
+    row.append(inp);
     box.append(row);
   }
   const gpuRow = document.createElement("div");
@@ -1078,6 +1151,10 @@ document.querySelectorAll(".toolbar .seg button").forEach((b) => b.addEventListe
 $("preset").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
   setSeg($("preset"), b.dataset.value);
   schedulePlan(); saveLocal();
+}));
+$("append-mode").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+  setSeg($("append-mode"), b.dataset.value);
+  updateNotes(); updateRunButton();
 }));
 $("lenses").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
   setSeg($("lenses"), b.dataset.value);
@@ -1295,7 +1372,7 @@ function drawReport() {
   $("report-sum").textContent = `${rep.frames.length} frames · ${placed} placed again · ${removed} removed`;
 }
 function setReportOpen(open) {
-  if (open) { setLog(false); setTimingsOpen(false); setModelOpen(false); setQueueOpen(false); }
+  if (open) { setLog(false); setTimingsOpen(false); setModelOpen(false); setQueueOpen(false); setQualityOpen(false); }
   $("report-drawer").hidden = !open;
   $("btn-report").setAttribute("aria-expanded", String(open));
   if (open) drawReport();
@@ -1309,6 +1386,7 @@ function setLog(open) {
   if (open && !$("timings-drawer").hidden) setTimingsOpen(false);
   if (open && !$("model-drawer").hidden) setModelOpen(false);
   if (open && !$("queue-drawer").hidden) setQueueOpen(false);
+  if (open && !$("quality-drawer").hidden) setQualityOpen(false);
   $("log-drawer").hidden = !open;
   $("btn-log").setAttribute("aria-expanded", String(open));
   if (open) { $("log").scrollTop = $("log").scrollHeight; clearUnread(); }
@@ -1322,9 +1400,10 @@ addEventListener("keydown", (e) => {
   if (!$("timings-drawer").hidden) setTimingsOpen(false);
   if (!$("model-drawer").hidden) setModelOpen(false);
   if (!$("queue-drawer").hidden) setQueueOpen(false);
+  if (!$("quality-drawer").hidden) setQualityOpen(false);
 });
 function setTimingsOpen(open) {
-  if (open) { setLog(false); setReportOpen(false); setModelOpen(false); setQueueOpen(false); }
+  if (open) { setLog(false); setReportOpen(false); setModelOpen(false); setQueueOpen(false); setQualityOpen(false); }
   $("timings-drawer").hidden = !open;
   $("btn-timings").setAttribute("aria-expanded", String(open));
 }
@@ -1341,7 +1420,7 @@ $("btn-timings").addEventListener("click", () => setTimingsOpen($("timings-drawe
 // - the model is levelled when the camera recorded gravity: down is +y
 const model = { data: null, project: null, gl: null, view: null, pick: null, dirty: false };
 function setModelOpen(open) {
-  if (open) { setLog(false); setReportOpen(false); setTimingsOpen(false); setQueueOpen(false); }
+  if (open) { setLog(false); setReportOpen(false); setTimingsOpen(false); setQueueOpen(false); setQualityOpen(false); }
   $("model-drawer").hidden = !open;
   $("btn-model").setAttribute("aria-expanded", String(open));
   if (open) loadModel();
@@ -1536,7 +1615,7 @@ function modelPickAt(px, py) {
       const k = (v.dist * 0.93) / cv.clientHeight;
       const cy = Math.cos(v.yaw), sy = Math.sin(v.yaw), sp = Math.sin(v.pitch), cp = Math.cos(v.pitch);
       const right = [cy, 0, -sy], up = [-sy * sp, -cp, -cy * sp];
-      v.target = v.target.map((t, i) => t - right[i] * dx * k + up[i] * dy * k);
+      v.target = v.target.map((t, i) => t + right[i] * dx * k + up[i] * dy * k);
     } else {
       v.yaw -= dx * 0.008;
       v.pitch = Math.max(-1.45, Math.min(1.45, v.pitch + dy * 0.008));
@@ -1574,12 +1653,84 @@ function modelPickAt(px, py) {
 }
 $("btn-model").addEventListener("click", () => setModelOpen($("model-drawer").hidden));
 
+/* ---------------------------------------------------------------- quality */
+// - Brush held back every 8th image (Measure quality) and rendered the splat from those cameras;
+//   each render next to its photo, the farthest off first, with PSNR (higher = closer)
+function setQualityOpen(open) {
+  if (open) { setLog(false); setReportOpen(false); setTimingsOpen(false); setModelOpen(false); setQueueOpen(false); }
+  $("quality-drawer").hidden = !open;
+  $("btn-quality").setAttribute("aria-expanded", String(open));
+  if (open) loadQuality();
+}
+async function loadQuality() {
+  const project = $("project").value.trim();
+  const list = $("quality-list");
+  list.replaceChildren();
+  $("quality-sum").textContent = "Measuring…";
+  let r;
+  try { r = await api("/api/quality", { project }); } catch (e) { $("quality-sum").textContent = e.message; return; }
+  if (!r.count) { $("quality-sum").textContent = "No measurement yet: train with Measure quality on."; return; }
+  const lensName = { L0: "front", L1: "back" };
+  const per = Object.entries(r.lenses).map(([k, v]) => `${lensName[k] || k} ${v.toFixed(1)}`).join(", ");
+  $("quality-sum").textContent = `PSNR ${r.mean.toFixed(1)} dB on ${r.count} held-back views`
+    + (Object.keys(r.lenses).length > 1 ? ` (${per})` : "") + ` · after ${nf.format(r.step)} steps`;
+  const q = (name, kind) => `/api/quality/img?project=${encodeURIComponent(project)}&name=${encodeURIComponent(name)}&kind=${kind}`;
+  for (const v of r.views.slice(0, 12)) {
+    const li = document.createElement("li");
+    const a = document.createElement("img"); a.loading = "lazy"; a.src = q(v.name, "photo"); a.alt = `Photo ${v.name}`;
+    const b = document.createElement("img"); b.loading = "lazy"; b.src = q(v.name, "render"); b.alt = `Splat rendered from the camera of ${v.name}`;
+    const cap = document.createElement("div"); cap.className = "q-cap";
+    const n = document.createElement("span"); n.textContent = `${v.name} · photo | splat`;
+    const p = document.createElement("b"); p.textContent = `${v.psnr.toFixed(1)} dB`;
+    cap.append(n, p);
+    li.append(a, b, cap);
+    list.append(li);
+  }
+}
+$("btn-quality").addEventListener("click", () => setQualityOpen($("quality-drawer").hidden));
+// the trainer runs on its own: look again for its result when the page comes back into view,
+// and every minute for a few hours after training was started from here
+let trainWatch = null;
+function watchTraining() {
+  clearInterval(trainWatch);
+  const until = Date.now() + 6 * 3600 * 1000;
+  trainWatch = setInterval(() => {
+    if (Date.now() > until || !$("btn-quality").hidden) { clearInterval(trainWatch); return; }
+    if (!document.hidden && !(state.jobState && state.jobState.status === "running")) refreshProject();
+  }, 60000);
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && $("project").value.trim() && !(state.jobState && state.jobState.status === "running")) refreshProject();
+});
+$("btn-close-quality").addEventListener("click", () => { setQualityOpen(false); $("btn-quality").focus(); });
+
+// suggest a mask for what moves with the camera; added to what is painted, so it can be corrected
+$("btn-automask").addEventListener("click", async () => {
+  if (!state.info) return;
+  const b = $("btn-automask");
+  const label = b.innerHTML;
+  b.disabled = true; b.textContent = "Looking…";
+  try {
+    const o = readOptions();
+    const r = await api("/api/automask", { path: state.info.path, start: isNaN(o.start) ? 0 : o.start, end: isNaN(o.end) ? 0 : o.end });
+    const img = new Image();
+    await new Promise((ok, bad) => { img.onload = ok; img.onerror = bad; img.src = r.mask; });
+    mctx.globalCompositeOperation = "source-over";
+    mctx.drawImage(img, 0, 0, W, H);
+    maskChanged(true);
+    toast(r.share > 0.002
+      ? `Masked what moves with the camera (${Math.round(r.share * 100)} % of the view). Experimental: it often misses parts, so scrub to check it and paint or erase where it is off.`
+      : "Found nothing that moves with the camera. Paint the mask by hand if you are in the picture.");
+  } catch (e) { toast(e.message); }
+  finally { b.innerHTML = label; b.disabled = !state.info; }
+});
+
 /* ---------------------------------------------------------------- queue */
 // - runs (Frames + COLMAP) that start one after another on the server, also with the page closed
 // - the page follows whichever run is going, also one the queue started
 let queueState = { entries: [], paused: false };
 function setQueueOpen(open) {
-  if (open) { setLog(false); setReportOpen(false); setTimingsOpen(false); setModelOpen(false); }
+  if (open) { setLog(false); setReportOpen(false); setTimingsOpen(false); setModelOpen(false); setQualityOpen(false); }
   $("queue-drawer").hidden = !open;
   $("btn-queue").setAttribute("aria-expanded", String(open));
 }
@@ -1687,6 +1838,17 @@ $("btn-copy-timings").addEventListener("click", () => {
   navigator.clipboard.writeText($("timings").textContent).then(() => toast("Timings copied."), () => toast("Could not copy."));
 });
 $("log-verbose").addEventListener("change", rebuildLog);
+$("btn-debug-report").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/debug", { project: $("project").value.trim(), id: state.job ? state.job.id : "" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([r.text], { type: "text/plain" }));
+    a.download = r.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast("Debug report saved. Paths and names are left out; please look through it before sending it.");
+  } catch (e) { toast(e.message); }
+});
 $("btn-copy-log").addEventListener("click", () => {
   navigator.clipboard.writeText(state.log.map((l) => l.msg).join("\n")).then(() => toast("Log copied."), () => toast("Could not copy."));
 });
@@ -1823,19 +1985,22 @@ const HELP = [
     "How many moments per second of video become pictures. <b>1–2</b> is plenty at walking speed; more helps where the camera turns quickly.",
     "Every frame becomes one image per view, so this multiplies the image count and the COLMAP time."]],
   ["#candidates", "Pick sharpest of", [
-    "For each output frame, this many neighbouring frames are decoded and the sharpest one is kept. That reduces motion blur.",
-    "Only used when every frame is decoded. Keyframes only has nothing to choose from."]],
+    "For each output frame, this many frames spread over the time to the next one are compared and the sharpest is kept. That reduces motion blur.",
+    "Sharpness is measured inside the mask, so you and the pole, which move with the camera and always look sharp, do not count.",
+    "Only used when every frame is decoded. With keyframes, a keyframe clearly more blurred than the ones around it is swapped for the sharpest frame within a quarter second of it."]],
   ["#start", "Start", [
     "Where in the video to begin, as <b>m:ss</b> or seconds. Empty means the beginning.",
-    "Scrub the preview and use <b>Set start here</b> to skip setting the camera down or walking off."]],
+    "Scrub the preview and use <b>Set start here</b> to skip setting the camera down or walking off.",
+    "The ticks above the timeline show the frames a run will take; dashed red ones are left out because you stood still there.",
+    "People walking through the picture become see-through ghosts in the splat. Leave those stretches out, or film when nobody passes."]],
   ["#end", "End", [
     "Where in the video to stop, as <b>m:ss</b> or seconds. Empty means the end of the recording.",
     "<b>Set end here</b> under the preview fills it in."]],
   ["#frame-source", "Frame source", [
-    "<b>Keyframes only:</b> the camera stores one complete picture per second. Decoding only those is about 4× faster, but allows at most one frame per second and no sharpness picking.",
+    "<b>Keyframes only:</b> the camera stores one complete picture per second. Decoding only those is about 4× faster, but allows at most one frame per second. A keyframe clearly more blurred than the ones around it is swapped for the sharpest frame near it.",
     "<b>Every frame:</b> decodes the whole video. Any frame rate, with the sharpest of several candidates kept.",
     "<b>By movement:</b> uses the motion data the camera records (Osmo 360). While walking, <b>Per second</b> frames per second; while standing none; while turning one per 30° (an ordinary camera: 15°), also between keyframes. For very fast turns. Decodes the whole video, so it is slower, and the frames between keyframes are a little softer.",
-    "<b>Auto:</b> keyframes up to one per second, every frame above that. With the camera's motion data (Osmo 360), keyframes taken while you stood still are left out: the same spot adds nothing, and it saves COLMAP time."]],
+    "<b>Auto:</b> keyframes up to one per second, every frame above that. With the camera's motion data (Osmo 360), keyframes taken while you stood still are left out: the same spot adds nothing, and it saves COLMAP time. Where the camera turns more than 30° between two keyframes, frames are added in between, so the views still overlap."]],
   ["#match-exposure", "Even out exposure over time", [
     "Auto exposure changes the shutter a lot during a walk, so the same wall looks brighter or darker depending on where the camera pointed.",
     "The file records ISO and shutter for every frame. Each frame is brought to the median exposure of the chosen range, at most ±2 stops. The preview stays uncorrected.",
@@ -1865,16 +2030,25 @@ const HELP = [
     "<b>Global:</b> solves all poses at once. Fast, and the right choice for most walks. <b>Incremental:</b> adds pictures one by one. Slower, but often gets further when the global mapper places too few images."]],
   ["#matcher", "Matching", [
     "Which pairs of pictures COLMAP compares to find shared points.",
-    "<b>Video pairs:</b> only neighbouring frames, and only views looking in similar directions. The fastest. <b>Every pair:</b> compares everything with everything. Finds more connections, but can take very long: the time grows with the square of the image count.",
-    "The menu shows how much longer than Video pairs it takes, counted from the image pairs of the current settings.",
-    "<b>Ghosts or doubled objects in the splat?</b> Try Every pair. Video pairs never compares the front lens with the back lens a few frames apart, or a place you walk past twice, so those views are only loosely tied together."]],
+    "<b>Video pairs:</b> only neighbouring frames, and only views looking in similar directions. The fastest.",
+    "<b>Video pairs + loop search:</b> after the video pairs, COLMAP searches all images for the ones that look most alike, wherever they are in the recording, and compares those too. That ties a place you walked past twice, and what the back lens saw after the front lens. Uses COLMAP's vocabulary tree, downloaded once (72 MB).",
+    "<b>Every pair:</b> compares everything with everything. Finds every connection, but can take very long: the time grows with the square of the image count.",
+    "The menu shows how much longer than Video pairs each takes, counted from the image pairs of the current settings.",
+    "<b>Ghosts or doubled objects in the splat?</b> Video pairs never compares the front lens with the back lens a few frames apart, or a place you walk past twice, so those views are only loosely tied together. Try the loop search first, then Every pair."]],
   ["#colmap-device", "Compute on", [
     "<b>GPU if usable</b> uses an NVIDIA card with the COLMAP CUDA build when the build supports the card, and falls back to the CPU automatically otherwise.",
     "<b>CPU only</b> skips the GPU from the start. On the CPU, COLMAP uses at most 4096 features per image, about 5x faster for the same result."]],
+  ["#append-mode", "Frames already here", [
+    "<b>Replace them</b> extracts the frames again and replaces the ones in this project folder. <b>Add this recording</b> keeps them and adds the open recording's frames: several recordings of the same place in one model, e.g. two walks, or the same place at another time. Run the first recording as usual; then open the next one, set its range and mask, choose Add this recording and run again with the same project folder. Each recording keeps its own mask and brightness correction.",
+    "Lenses, view layout and image size must be the same as for the frames already there. COLMAP then matches all frames together and adds the loop search, which ties the recordings to each other. The pose check checks each recording's camera path on its own; the camera's orientation data is not used for projects with several recordings yet."]],
   ["#pose-check", "Check camera poses and points", [
     "After COLMAP, checks every frame's pose, so no frame with a wrong pose ends up as an offset in the splat: its orientation against the one the camera recorded itself (Osmo 360, other DJI cameras, GoPro, phones that store it), its position against the camera path, and how many of COLMAP's points hold it, and how sharp it is. With an Osmo 360 recording it also finds a model that bends over the walk. Afterwards it removes doubtful points, so training does not start from them. The <b>Pose check</b> button below shows what it did.",
     "A wrong frame is placed again on its own; if it is still wrong, it is removed. When the path breaks into two parts, the smaller part is removed. Removed frames move to <b>images_removed</b>, with the reason in <b>removed_frames.txt</b>, and come back on the next COLMAP run.",
     "Untick it to keep the model exactly as COLMAP made it."]],
+  ["#measure-quality", "Measure quality", [
+    "Brush holds back every 8th image from training and, at the end, renders the splat from those cameras. The <b>Quality</b> button then shows each held-back photo next to its render, the farthest off first, with PSNR in dB: higher is closer.",
+    "Use it to compare settings on the same recording (Video pairs against the loop search, more frames per second, a different mask). The number depends a lot on the scene, so compare runs of one recording, not different recordings.",
+    "The splat learns from 1 in 8 images fewer, so leave it off for the final splat. Brush only."]],
   ["#trainer", "Trainer", [
     "The program that trains the Gaussian splat from the COLMAP project.",
     "<b>Brush</b> runs on any GPU (Metal on macOS) and shows the splat while it trains. <b>LichtFeld Studio</b> needs an NVIDIA GPU."]],
@@ -2052,6 +2226,8 @@ function announceUpdate(st) {
   $("version").textContent = `v${state.status.version}`;
   announceUpdate(state.status);
   renderTools();
+  // versions ask the programs and GitHub (once a day), so they come in after the page is up
+  api("/api/versions").then((v) => { state.versions = v; renderTools(); }).catch(() => {});
   const saved = loadLocal();
   applyOptions(saved.options);
   if (saved.project) { $("project").value = saved.project; $("project").dataset.auto = "0"; }

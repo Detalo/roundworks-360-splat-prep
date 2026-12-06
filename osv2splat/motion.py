@@ -272,6 +272,34 @@ def drop_still(att: Attitude, times, turn_step):
     return keep
 
 
+def turn_fill(att: Attitude, times, turn_step, min_gap=0.2):
+    """Moments to add between frames where the camera turned more than turn_step degrees.
+    - times: the frames already taken (keyframes), in order; returns the extra times only
+    - a gap that turned by a is split into ceil(a / turn_step) equal turns, so every view still
+      overlaps the same view of the frame before; never closer than min_gap to a neighbour"""
+    if len(times) < 2:
+        return []
+    def idx(x):
+        return int(np.clip(np.searchsorted(att.t, x), 0, len(att.t) - 1))
+    def angle(i, j):
+        return float(np.degrees(np.arccos(np.clip((np.trace(att.R[j] @ att.R[i].T) - 1) / 2, -1, 1))))
+    out = []
+    for x, y in zip(times, times[1:]):
+        a, b = idx(x), idx(y)
+        total = angle(a, b)
+        n = int(np.ceil(total / turn_step)) - 1
+        if n < 1 or b - a < 2:
+            continue
+        last, part = a, total / (n + 1)
+        for i in range(a + 1, b):
+            if len([t for t in out if x < t < y]) >= n:
+                break
+            if angle(last, i) >= part and att.t[i] - att.t[last] >= min_gap and y - att.t[i] >= min_gap:
+                out.append(float(att.t[i]))
+                last = i
+    return out
+
+
 @functools.lru_cache(maxsize=4)
 def _cached(path, mtime, size, fps):
     return tuple(_read(path, fps))

@@ -58,6 +58,7 @@ OFF_PATH = 0.75          # this share of a local step off the expected position:
 MAX_OUTLIERS = 0.10      # at most this share of the frames is removed as single outliers
 MAX_BREAK_PART = 1 / 3   # a part cut off by a break is removed only up to this share
 REMOVED = "images_removed"
+GROUP_GAP = 1e6          # seconds between recordings of one project, so each path stays in one piece
 FRAME_RE = re.compile(r"_(f\d{5})\.jpg$")
 
 
@@ -283,8 +284,8 @@ def frame_sharpness(project: Path, keys):
     return {k: float(np.median(v)) for k, v in out.items()}
 
 
-def blurred(keys, sharp):
-    """- {frame key: share of the sharpness around it} for frames under BLURRY; walking speed and
+def blurred(keys, sharp, below=BLURRY):
+    """- {frame key: share of the sharpness around it} for frames under `below`; walking speed and
       light change slowly, so a frame is compared with the five on either side"""
     vals = [sharp.get(k) for k in keys]
     out = {}
@@ -292,7 +293,7 @@ def blurred(keys, sharp):
         near = [x for x in vals[max(0, i - 5):i] + vals[i + 1:i + 6] if x]
         if v is not None and len(near) >= 4:
             share = v / max(float(np.median(near)), 1e-9)
-            if share < BLURRY:
+            if share < below:
                 out[keys[i]] = share
     return out
 
@@ -379,7 +380,11 @@ class PoseCheck:
         self.colmap, self.env = tool_env("colmap", tool_path("colmap"))
         self.work = project / "colmap" / "posecheck"
         meta = json.loads((project / "colmap" / "views.json").read_text())
-        self.times = {f"f{f['index']:05d}": f.get("time", f["index"]) for f in meta.get("frames", [])}
+        # several recordings in one project: each keeps its own camera path, one after the other
+        self.group = {f"f{f['index']:05d}": int(f.get("source", 0)) for f in meta.get("frames", [])}
+        self.raw_times = {f"f{f['index']:05d}": f.get("time", f["index"]) for f in meta.get("frames", [])}
+        self.multi = len(set(self.group.values())) > 1
+        self.times = {k: t + GROUP_GAP * self.group[k] for k, t in self.raw_times.items()}
         self.attitude = None
         self.up = None      # "up" in the camera's world, when its orientation is levelled by gravity
         self.removed = {}   # frame key -> reason
@@ -426,10 +431,17 @@ class PoseCheck:
         return out if (out / "images.bin").exists() else None
 
     def _when(self, key):
-        return f"{key} ({self.times[key]:g} s)" if key in self.times else key
+        if key not in self.raw_times:
+            return key
+        src = f"recording {self.group[key] + 1}, " if self.multi else ""
+        return f"{key} ({src}{self.raw_times[key]:g} s)"
 
     def pick_attitude(self, model: Path):
         """- the camera's own orientation per frame if the recording has some that fits COLMAP, else None"""
+        if self.multi:
+            self.log("Pose check: the project holds several recordings; their orientation data is not compared "
+                     "yet, so each camera path and its points are checked.")
+            return None
         label, candidates = load_attitudes(self.project, self.times)
         if not candidates:
             self.log(f"Pose check: {label}; checking the camera path only.")
@@ -450,7 +462,16 @@ class PoseCheck:
     def inspect(self, model: Path):
         """- (keys, centres, wrong {key: reason}, off-path keys, breaks) of one model"""
         keys, t, C, R = frame_path(model, self.times)
-        outliers, breaks = find_problems(t, C)
+        # each recording's path on its own: the step from one recording to the next is no break
+        outliers, breaks = [], []
+        g = np.array([self.group.get(k, 0) for k in keys])
+        for grp in dict.fromkeys(g.tolist()):
+            idx = np.flatnonzero(g == grp)
+            if len(idx) < 3:
+                continue
+            o, b = find_problems(t[idx], C[idx])
+            outliers += [int(idx[i]) for i in o]
+            breaks += [int(idx[i]) for i in b]
         wrong = {keys[k]: "jumps off the camera path and back" for k in outliers}
         if self.attitude:
             res, _, _ = attitude_residuals(R, [self.attitude.get(k) for k in keys])
@@ -705,7 +726,7 @@ class PoseCheck:
         pos1 = dict(zip(keys1, flat(C1))) if len(C1) else {}
         frames = []
         for k, t in zip(keys0, t0):
-            f = {"key": k, "time": float(t), "x": None, "y": None, "status": "ok", "reason": ""}
+            f = {"key": k, "time": float(self.raw_times.get(k, t)), "x": None, "y": None, "status": "ok", "reason": ""}
             if k in self.removed:
                 f.update(status="removed", reason=self.removed[k])
                 f["x"], f["y"] = pos0[k]

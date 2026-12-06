@@ -63,6 +63,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check("download with wrong checksum refused", not left, f"left behind: {left}")
 
 # 4. the pose check tells single outliers from breaks, and ignores standing still
+import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from osv2splat.posecheck import find_problems  # noqa: E402
@@ -113,6 +114,65 @@ sharp["f00012"] = 35.0
 check("pose check: blurred frame found", list(blurred(sorted(sharp), sharp)) == ["f00012"])
 check("pose check: bent model found", list(np.flatnonzero(leaning > 2.0)) == list(range(22, 30)),
       str(np.round(leaning, 1)))
+sharp["f00012"] = 65.0   # not blurred enough to remove, but enough for a keyframe to get a second look
+check("frames: keyframe for a second look", list(blurred(sorted(sharp), sharp, 0.7)) == ["f00012"]
+      and not blurred(sorted(sharp), sharp))
+
+# frames in turns: a 90° turn between two keyframes gets two frames, at about 30° and 60°
+from osv2splat.motion import Attitude, turn_fill  # noqa: E402
+
+ts = np.linspace(0, 2, 101)
+yaw = np.clip(ts - 1, 0, 1) * np.pi / 2            # still for 1 s, then 90° in 1 s
+rots = [np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]]) for a in yaw]
+added = turn_fill(Attitude("test", ts, rots), [0.0, 1.0, 2.0], 30.0)
+check("frames: two added in a 90° turn, none while still",
+      len(added) == 2 and all(1.0 < t < 2.0 for t in added) and abs(added[0] - 1.33) < 0.05 and abs(added[1] - 1.67) < 0.05,
+      str(added))
+
+# COLMAP 4.0.4 for GPU features: only Pascal/Volta on Windows with a CUDA 12.9 driver
+from osv2splat import gpu as _gpu  # noqa: E402
+
+_saved = (_gpu._nvidia, _gpu.IS_WIN)
+_gpu.IS_WIN = True
+wanted = []
+for cc, drv in ((6.1, "582.99"), (7.0, "580.10"), (7.5, "582.99"), (6.1, "560.94"), (5.2, "582.99")):
+    _gpu._nvidia = {"name": "test", "cc": cc, "driver": drv}
+    wanted.append(_gpu.old_gpu_colmap_wanted())
+_gpu._nvidia, _gpu.IS_WIN = _saved
+check("colmap: 4.0.4 helper only for Pascal/Volta with driver 576+", wanted == [True, True, False, False, False],
+      str(wanted))
+
+# debug report: no paths, recording names, user or computer names
+import getpass  # noqa: E402
+
+from osv2splat.debugreport import Anonymiser  # noqa: E402
+
+_an = Anonymiser(Path("C:/work/My Project"), [r"D:\Clips\beach day.OSV"])
+_t = _an("$ colmap --database_path C:/work/My Project/colmap/database.db; opened beach day.OSV; "
+         r"see \\nas\share\x.txt or /Users/someone/a b.mp4, someone@example.org, user " + getpass.getuser())
+check("debug report: paths, names and mail left out",
+      not re.search(r"work|Clips|beach|nas\\|Users|example|[A-Z]:[\\/]", _t)
+      and getpass.getuser().lower() not in _t.lower().replace("<user>", "")
+      and "<project>/colmap/database.db" in _t and "<recording>" in _t, _t)
+
+# frame sharpness: a 4 px motion blur must clearly lower the score; the masked part must not count
+import types  # noqa: E402
+
+import cv2  # noqa: E402
+from osv2splat.extract import Sharpness  # noqa: E402
+
+rng = np.random.default_rng(3)
+tex = cv2.GaussianBlur(rng.integers(0, 255, (480, 640, 3), dtype=np.uint8), (0, 0), 1.0)
+smeared = cv2.filter2D(tex, -1, np.full((1, 4), 0.25, np.float32))
+vinfo = types.SimpleNamespace(kind="video", lenses=[types.SimpleNamespace(width=640, height=480)])
+score = Sharpness(vinfo)
+check("frames: 4 px blur lowers the sharpness score below 70 %", score(smeared) < 0.7 * score(tex),
+      f"{score(smeared) / score(tex):.0%}")
+mask = np.full((1024, 2048), 255, np.uint8)
+mask[:, :1024] = 0            # the letterboxed preview's left half is masked
+half = tex.copy()
+half[:, :320] = smeared[:, :320]
+check("frames: masked part does not count", abs(Sharpness(vinfo, mask)(half) / Sharpness(vinfo, mask)(tex) - 1) < 0.05)
 
 # 5. motion data from other cameras, built from their published formats
 import struct  # noqa: E402
@@ -202,6 +262,51 @@ for lenses in ((0, 1), (0,)):
         meta = {"views": vmeta, "count": n, "frames": [{"index": i} for i in range(1, n + 1)]}
         ok = ok and count_pairs(views, n) == len(make_pairs(meta, 8))
 check("pair count matches the pair list", ok)
+from osv2splat.colmap_run import match_estimate  # noqa: E402
+est = match_estimate(views, 30)
+from osv2splat import versions  # noqa: E402
+check("versions: newer ones are told apart",
+      versions.newer("4.3", "4.2.1") and versions.newer("0.10.0", "0.9.9") and not versions.newer("4.2.1", "4.2.1")
+      and not versions.newer("4.2", "4.2.0"))
+import numpy as np  # noqa: E402
+
+from osv2splat import automask, quality  # noqa: E402
+sc = np.zeros((256, 512), np.float32)
+sc[200:204, 200:320] = 1.0          # a steady outline below the horizon (a head)
+sc[:, 128] = 1.0                    # a lens seam, steady all the way up
+m = automask.mask_from(sc)
+check("auto mask: filled below a steady outline, seams left out",
+      m[240, 260] == 1 and m[100, 260] == 0 and m[240, 60] == 0 and m[150, 128] == 0)
+ang = np.radians(20)
+Rz = np.array([[np.cos(ang), 0, np.sin(ang)], [0, 1, 0], [-np.sin(ang), 0, np.cos(ang)]])
+pic = np.zeros((64, 128), np.uint8)
+pic[40:50, 60:70] = 255
+back = automask._turn(automask._turn(pic, Rz, cv2.INTER_NEAREST), Rz.T, cv2.INTER_NEAREST)
+moved = automask._turn(pic, Rz, cv2.INTER_NEAREST)
+check("auto mask: turning a view there and back keeps it, one way moves it",
+      (back == pic).mean() > 0.995 and (moved != pic).any())
+a_img = np.full((8, 8, 3), 100, np.uint8)
+check("quality: PSNR of a picture with itself is the top value, a different one lower",
+      quality.psnr(a_img, a_img, np.ones((8, 8), bool)) == 99.0
+      and 10 < quality.psnr(a_img, a_img + 20, np.ones((8, 8), bool)) < 30)
+check("disk: a run with training needs more space than one without",
+      timing.disk_need({"stages": ["extract", "colmap", "train"], "images": 300, "out_mp": 2.56})
+      > timing.disk_need({"stages": ["extract", "colmap"], "images": 300, "out_mp": 2.56}) > 0)
+from osv2splat.colmap_run import features_key  # noqa: E402
+with tempfile.TemporaryDirectory() as tmp:
+    proj = Path(tmp)
+    (proj / "images" / "L0_C").mkdir(parents=True)
+    (proj / "colmap").mkdir()
+    img = proj / "images" / "L0_C" / "L0_C_f00001.jpg"
+    img.write_bytes(b"a")
+    (proj / "colmap" / "image_list.txt").write_text("L0_C/L0_C_f00001.jpg\n")
+    k1 = features_key(proj, proj / "colmap", "COLMAP 4.2.1", False, 1600, "0", None)
+    k2 = features_key(proj, proj / "colmap", "COLMAP 4.2.1", False, 1600, "0", None)
+    img.write_bytes(b"bb")
+    k3 = features_key(proj, proj / "colmap", "COLMAP 4.2.1", False, 1600, "0", None)
+    check("features are reused only while the images stay the same", k1 == k2 != k3)
+check("loop search lies between video pairs and every pair",
+      est["sequential"] < est["loop"] <= est["exhaustive"])
 
 u = {"stages": ["extract", "colmap"], "frames": 30, "images": 300, "decoded": 30, "in_mp": 29.5, "mode": "keyframes",
      "decoder": "cpu", "out_mp": 2.56, "pairs": 3600.0, "device": "cpu", "mapper": "global", "pose_check": True}
@@ -225,7 +330,12 @@ with tempfile.TemporaryDirectory() as tmp:
     live.add("features", 3 * steps[1]["est"], images=300, out_mp=2.56, device="cpu")
     later = timing.remaining(steps, live, {"extract": 1.0, "colmap": 0.36})
     rest = sum(s["est"] for s in steps[2:])
-    check("time left adapts to a slow step", later > rest and full > later)
+    on_time = timing.Recorder()
+    on_time.add("frames", steps[0]["est"])
+    on_time.add("features", steps[1]["est"], images=300, out_mp=2.56, device="cpu")
+    planned = timing.remaining(steps, on_time, {"extract": 1.0, "colmap": 0.36})
+    check("time left adapts to a slow step", later > rest and later > planned and full > planned,
+          f"full {full:.0f}, on time {planned:.0f}, slow {later:.0f}, rest {rest:.0f}")
 
 
 def pb(field, value):
@@ -311,6 +421,9 @@ try:
         status, _ = request("GET", "/../README.md")
         check("no files outside static/", status == 404, status)
 finally:
+    if os.name == "nt":
+        # a venv's python.exe is a launcher that starts the real interpreter as a child: end both
+        subprocess.run(["taskkill", "/PID", str(srv.pid), "/T", "/F"], capture_output=True)
     srv.terminate()
     try:
         srv.wait(10)

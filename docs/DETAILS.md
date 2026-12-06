@@ -10,7 +10,7 @@ Background for anyone who wants to know exactly what Roundworks does. For gettin
 
 1. **Reads the OSV directly.** An OSV is an MP4 with two HEVC fisheye tracks (one per lens) and DJI metadata tracks. The metadata holds each lens's factory calibration, which the tool uses. You don't need to calibrate or stitch anything.
 2. **Mask.** Paint over yourself (and anything else that moves with the camera) on the stitched 360° preview. One mask applies to every frame.
-3. **Frames.** Samples N frames per second and keeps the sharpest of every few candidates to reduce motion blur.
+3. **Frames.** Takes the camera's keyframes (or samples N frames per second) and avoids motion blur: a keyframe clearly more blurred than its neighbours is swapped for the sharpest frame near it; with every frame decoded, the sharpest of every few candidates is kept.
 4. **Views.** Reprojects each lens into several undistorted pinhole views (Light: 3, Standard: 5, Dense: 9 per lens). Views that are mostly masked are skipped.
 5. **COLMAP.** Extracts features (respecting the mask), registers all views of one frame as a rigid **camera rig**, matches only views that look in similar directions, and solves poses with the global (or incremental) mapper. The largest model is checked for frames off the camera path (see [Pose check](#pose-check)) and written to `sparse/0`.
 6. **Training.** Starts Brush or LichtFeld Studio on the project folder.
@@ -22,14 +22,16 @@ Background for anyone who wants to know exactly what Roundworks does. For gettin
 | Python 3.10+ | Homebrew (`python@3.12`) | `winget` (Python 3.12) |
 | numpy, OpenCV | `.venv` in the tool folder | same |
 | FFmpeg | `brew install ffmpeg` | BtbN build from GitHub |
-| COLMAP 4.x | `brew install colmap`, or the official arm64 zip without Homebrew | official zip: CUDA build with an NVIDIA GPU, else no-CUDA |
-| Brush | official release → `~/Applications/Brush` | official release |
+| COLMAP 4.2.1 | official arm64 zip (Intel Macs: `brew install colmap`) | official zip: CUDA build with an NVIDIA GPU, else no-CUDA |
+| Brush 0.3.0 | official release → `~/Applications/Brush` | official release |
 
 Downloads from GitHub releases (COLMAP, Brush, FFmpeg on Windows) are checked against the SHA-256 checksum GitHub publishes for each file; a file that doesn't match is deleted and not installed. DJI's LUT is checked against the checksum of the file DJI published. Homebrew checks its own downloads.
 
 By hand: Homebrew itself (asks for your password), the NVIDIA driver, and LichtFeld Studio (NVIDIA only, not on macOS). `python -m osv2splat.install --dry-run` shows the plan without downloading.
 
 Programs already installed are found on `PATH` and in the usual folders. Anything else can be set under **Programs** in the app.
+
+**Tested versions.** COLMAP and Brush are installed in the version this Roundworks release was built and tested with (COLMAP 4.2.1, Brush 0.3.0), not simply the newest: a new release can rename options or compute differently. The versions move up with a Roundworks release once the newer ones are tested. **Programs** shows the installed version next to the tested one and, checked on GitHub at most once a day, a newer release with a link to it. Roundworks never installs that one by itself; if you install it by hand, it may work or may not. FFmpeg (BtbN build on Windows, Homebrew on macOS) stays on the newest build; its command line does not change.
 
 ## GPU
 
@@ -93,6 +95,8 @@ Use a full path to a new folder, an empty one, or one this tool made before (it 
   splat/                            trainer output (Brush saves halfway and at the end)
   timings.txt                       how long each step of the last run took, with the computer (see Time estimates)
   colmap/timings.json               the same with every amount, for the estimates
+  colmap/run_log.json               the last run's log, for the Debug report (stays on your computer)
+  colmap/features.db                features of the last COLMAP run, reused while the images stay the same
   project.json                      source file and options of the last run
 ```
 
@@ -101,6 +105,12 @@ Brush 0.3 looks for masks in a `masks` folder next to the image's own folder, ma
 View names: `L0` is the front lens, `L1` the back lens. `C` centre, `L`/`R` left/right, `U`/`D` up/down, plus the diagonals in Dense.
 
 Every stage can be re-run on its own: untick Frames to re-run only COLMAP with other settings, or untick both to start training only.
+
+## Several recordings in one model
+
+**Project folder → Frames already here: Add this recording** (shown once the folder holds frames) puts several recordings of the same place into one model: two walks, both directions of a path, or the same place another day. Run the first recording as usual. Then open the next one, set its range and mask, choose **Add this recording** and run again with the same project folder; **Replace them** (the default) extracts the frames anew as before. The new frames are numbered on (`f00020`, `f00021`, …), each recording keeps its own mask and brightness correction, and `colmap/views.json` lists the recordings under `sources`. Lenses, view layout and image size must be the same, or the run stops with a message. Command line: `--append`. In the queue, an entry that adds a recording keeps its folder instead of getting `_2`.
+
+COLMAP matches all frames together. Video pairs stay within one recording, so the **loop search** is added by itself: it finds the images that look alike across recordings and ties them together. When a recording cannot be tied to the others (no spot both saw), COLMAP builds separate parts and the result says which recording is missing from the model. The pose check checks each recording's camera path and points on its own; the camera's orientation data, and with it the levelling by gravity, is not used for projects with several recordings yet.
 
 ## Using only one lens
 
@@ -115,6 +125,8 @@ COLMAP may *refine* the rig (mainly the few-centimetre gap between the lenses, w
 - With fewer than 15 frames the rig stays fixed.
 - After solving, the tool checks the refined rig. If the lenses drift more than half a frame step apart, or a view turns more than 1.5°, it solves again with the rig fixed.
 - If the camera moved less than 30 % of its distance to the surroundings, the result warns: depth and positions need movement, and a rig cannot replace that.
+
+**What the refined rig shows on the Osmo 360.** On every refined run of the test recording, COLMAP turned the back lens as a whole by **0.43–0.46°** against DJI's factory calibration (about 6 px at 1600 px) and moved it slightly; the five views of each lens stayed within 0.03° of each other. More connections between the lenses (the loop search: 338 instead of 81 shared points) did not change it, so it is likely a real difference to the factory values, and the refined rig takes care of it. To see whether it shows in the splat, the same 30 s were trained in Brush with the front lens only and with both lenses, and compared on the same 19 held-back front-lens views: 17.26 against 17.22 dB, no doubled edges, the version with both lenses a little softer (about 20 % less edge contrast). The visible ghosts in that test were people walking through the picture. With fewer than 15 frames the rig stays fixed at the factory values, so that 0.4° stays in.
 
 ## Pose check
 
@@ -153,6 +165,8 @@ The camera's position cannot be taken from the recording: there is no GPS, and p
 
 Removed frames are left out of `sparse/0`, their images and masks move to `images_removed/`, and `images_removed/removed_frames.txt` lists each frame with its time and the reason. The log and the result line say how many were placed again or removed. Running COLMAP again puts everything back first. Running the Frames stage again deletes `images_removed/`.
 
+**Features kept for the next run:** after COLMAP has found the features, a copy of its database is kept (`colmap/features.db`). Running COLMAP again with the same images, masks, image size, device and COLMAP version takes them over instead of searching again, so trying another matching option or mapper skips that step (on an M1 about a third of the COLMAP time). Running the Frames stage again throws the copy away.
+
 For projects made before the check existed:
 
 ```bash
@@ -161,24 +175,37 @@ For projects made before the check existed:
 ```
 
 
+## Auto mask
+
+**Auto mask** (next to *Mask below*, marked *experimental*: it often misses parts of you, so always check it) suggests a mask for what moves with the camera: you, the selfie stick, a mount. Those stay put while the surroundings pass by. Held on a stick, though, the camera tilts and turns against your body with every step, so with the Osmo 360's own orientation every frame is first turned into a level view facing the smoothed walking direction, where you do stay put; the mask found there is turned back into every frame and joined, so it covers you in all of them. Roundworks takes 32 keyframes spread over the chosen range (or the whole recording when the range is short), and for every pixel measures how well the local pattern of each frame matches the median frame; where it keeps matching, the picture stood still with the camera. Plain areas (sky, dark clothes) say nothing on their own, so below the horizon the mask is filled from the bottom up to the highest steady outline, then widened by about 2°. The suggestion is added to what is painted, so check it by scrubbing and paint or erase where it is off. It needs a walk: when the camera hardly moves, everything stays put and Roundworks says so instead. Your shadow on the ground is not found (its inside changes with the ground).
+
 ## Matching
 
 **COLMAP → Matching** decides which pairs of pictures COLMAP compares to find shared points:
 
 - **Video pairs** (default): views of the same and the next frame that look in similar directions, plus the same view a few frames apart and at doubling distances (2, 4, 8, … frames). Fast, and enough for most walks. It never compares the front lens with the back lens a few frames apart, or a place you walk past twice, so those views are only loosely tied together.
-- **Every pair:** every image with every other. It finds every connection there is, but the time grows with the square of the image count *and* with the square of the keypoints per image: 918 images of a furnished room took about 70 minutes of matching on an RTX 3060, against seconds with Video pairs. The menu shows for the current settings how much longer it takes (e.g. *~36× as long*), and the note below it counts the pairs. If a splat shows ghosts or doubled objects, it is worth a try.
+- **Video pairs + loop search:** the video pairs first, then COLMAP's image search (`vocab_tree_matcher`): every image is turned into "visual words" with COLMAP's vocabulary tree and compared with the **50** images that look most alike, wherever they are in the recording. That ties a place you walked past more than once, and what the back lens saw after the front lens, so those views no longer sit slightly apart (a common source of doubled objects). Look-alike structures (identical windows, rows of trees) can be matched wrongly; COLMAP's geometric check removes most of them. The vocabulary tree is COLMAP's own file (72 MB, Flickr 100K, 256K words), downloaded once from COLMAP's GitHub release and checked against the checksum COLMAP names for it; it is kept with the other tools.
+- **Every pair:** every image with every other. It finds every connection there is, but the time grows with the square of the image count *and* with the square of the keypoints per image: 918 images of a furnished room took about 70 minutes of matching on an RTX 3060, against seconds with Video pairs. The menu shows for the current settings how much longer it takes (e.g. *~36× as long*), and the note below it counts the pairs. If a splat shows ghosts or doubled objects, try the loop search first, then Every pair.
 
-Command line: `--matcher sequential|exhaustive`.
+Command line: `--matcher sequential|loop|exhaustive`.
 
 ## Time estimates and timings
 
-**Before a run**, the note under *Run these stages* estimates Frames and COLMAP for the current settings, e.g. *Frames under a minute, COLMAP 22–46 min*. It counts what the run will do (video frames to decode, images, image pairs) and multiplies by speeds measured on an M1 MacBook Air (CPU) and a Ryzen 7 5800X with an RTX 3060 (COLMAP's CUDA build). Matching assumes a textured scene of about 6,000 keypoints per image, so dark or plain scenes finish sooner than shown. Mapping is shown as a wider range because it sometimes has to run twice (another mapper or a fixed rig).
+**Before a run**, the note under *Run these stages* estimates Frames and COLMAP for the current settings, e.g. *Frames under a minute, COLMAP 22–46 min*. It counts what the run will do (video frames to decode, images, image pairs) and multiplies by speeds measured on an M1 MacBook Air (CPU) and a Ryzen 7 5800X with an RTX 3060 (COLMAP's CUDA build), last tuned with the timing reports of 1.3.0. With *Every frame* or *By movement*, ffmpeg decodes every frame of the range to hand over a few, so the length of the range sets the decoding time, not the frames kept. Matching assumes a textured scene of about 6,000 keypoints per image, so dark or plain scenes finish sooner than shown and richly textured ones later (a run with 10,000 keypoints per image matched about 1.7× as long as estimated). Mapping is shown as the widest range: its time depends on the scene, and it sometimes has to run twice (another mapper or a fixed rig).
 
 **Learning:** after every finished run, each step's real time is compared with the built-in speed, per computer and per CPU/GPU. The estimate then uses the median of the last five runs. Until a computer has finished a run, the note says the estimate is rough. The runs are kept in `~/.osv2splat/timings.jsonl`; delete it to start over.
 
 **While a run goes**, the run box says when it will be done, e.g. *Running · 1 min · finishes in ~2 min (21:41)*. It starts from the estimate and adapts: a step that ran slower or faster than planned moves the rest of that stage along, matching is worked out again with the keypoints the images really have, and the running step counts its own progress more the further it is. The number counts down smoothly instead of jumping when COLMAP reports in blocks.
 
 **After a run**, **Timings** shows how long each step took, with the amounts it worked on and the computer (operating system, CPU, RAM, GPU, driver). The same text is saved as `timings.txt` in the project folder. It contains no file paths or user names. To help the built-in speeds for other computers: **Copy**, then on GitHub **Issues → New issue → Timing report**. Issues are public.
+
+**Debug report:** when a run fails or behaves oddly, **Run log → Debug report** saves a text file with everything needed to look into it: the Roundworks and program versions, the computer (OS, CPU, RAM, GPU, compute capability, driver), the run's settings, what the Frames stage made (frame times, sharpness, turn frames), the timings, the result and the full log including the tool output. It is anonymised: the project and recording paths, the recording's file name, the home folder, the user and computer names and e-mail addresses are replaced by placeholders such as `<project>` or `<user>`, and any other path by `<path>`. The run's log is kept as `colmap/run_log.json` in the project, so the report also works after the app was restarted. Look through the file before you send it.
+
+**Disk space:** the same note says how much the project will take (about 2.4 MB per image at 1600 px: the image, COLMAP's database and model; plus about 1.6 GB when Training is included) and warns in red when the drive holds less.
+
+## Quality
+
+**Training → Measure quality** has Brush hold back every 8th image and, at the end, render the splat from those cameras (`splat/eval_<steps>/`). **Quality** (at the bottom) then shows each held-back photo next to its render, the farthest off first, with PSNR in dB inside the mask: higher is closer; 20 dB and more looks close, under 15 dB clearly off. The number depends a lot on the scene, so compare runs of one recording (Video pairs against the loop search, more frames per second, a different mask), not different recordings. The splat learns from 1 in 8 images fewer, so leave it off for the final splat. Brush only; the command template takes `{eval}` (added at the end when a template has none).
 
 ## Queue
 
@@ -207,10 +234,12 @@ Drag to turn, Shift-drag or right-drag to move, scroll to zoom, double-click or 
 
 **Frames → Frame source:**
 
-- **Keyframes only:** the Osmo 360 stores one complete picture (keyframe) per second; every other frame is built from its predecessors. Decoding only the keyframes skips the rest of the video: about **4x faster export overall** (30 s of video: 11 s instead of 44 s on an M1). At most one frame per second, and there is nothing to pick the sharpest from.
-- **Every frame:** decodes the whole video and keeps the sharpest of N candidates per output frame. Any frame rate, roughly real time to decode.
+- **Keyframes only:** the Osmo 360 stores one complete picture (keyframe) per second; every other frame is built from its predecessors. Decoding only the keyframes skips the rest of the video: about **4x faster export overall** (30 s of video: 11 s instead of 44 s on an M1). At most one frame per second. **Blurred keyframes are replaced:** a keyframe less than 70 % as sharp as the keyframes around it (median of five on either side) gets a second look: the video is decoded for ±0.25 s around it (up to 30 frames per second) and the sharpest frame there replaces it when it is at least 15 % sharper. Frames between keyframes are compressed harder, which is why a clear gain is required. The log says how many were checked and replaced; `colmap/views.json` keeps the original keyframe time as `keyframe`.
+- **Every frame:** decodes the whole video and keeps the sharpest of N candidates per output frame (spread evenly over the time to the next output frame). Any frame rate, roughly real time to decode.
 - **By movement:** chooses frames from the whole video by how the camera moved (Osmo 360: orientation and accelerometer for every video frame): *Per second* frames per second of walking, none while standing still, one per **30°** of turning (an ordinary camera: 15°) so every view still overlaps the same view of the neighbouring frame, never closer than half a walking step; the sharpest frame within ±0.2 s of each moment is kept. It adds frames during very fast turns. It decodes the whole video, so it is as slow as *Every frame*, and frames between keyframes are stored with less detail: on a 32 s test stretch it took 27 frames instead of 32 and placed all of them, but the poses matched the camera's orientation to 0.7° instead of 0.1° with keyframes, and it took 4:50 instead of 4:00 min.
-- **Auto** (default): keyframes up to the keyframe rate (1 per second, or every 2nd keyframe at 0.5), every frame above that. With the camera's motion data, keyframes taken while standing still are left out: one stays when, since the last kept one, the camera walked for at least half the usual gap (the accelerometer shakes by 0.15–0.3 g while walking, under 0.05 g while standing, even while turning on the spot) or turned 30°. A 132 s walk in a park: 109 frames instead of 133. On a 32 s stretch with standing and fast turns: 25 frames instead of 32, all placed, poses within 0.2° of the camera's orientation (0.1° with every keyframe), 3:01 instead of 4:00 min.
+- **Auto** (default): keyframes up to the keyframe rate (1 per second, or every 2nd keyframe at 0.5), every frame above that. With the camera's motion data, keyframes taken while standing still are left out: one stays when, since the last kept one, the camera walked for at least half the usual gap (the accelerometer shakes by 0.15–0.3 g while walking, under 0.05 g while standing, even while turning on the spot) or turned 30°. A 132 s walk in a park: 109 frames instead of 133. **Frames in turns:** where the camera turned more than 30° between two kept keyframes (15° for an ordinary camera), frames are added in between, split so that no step turns more than that; each is the sharpest frame within ±0.15 s of its moment, decoded just there from the keyframe before it. In a fast turn the points COLMAP can follow from one frame to the next dropped from 4,000–5,000 to 1,200–1,900 per frame at 1 keyframe per second; the added frames keep every view overlapping the one before, at the speed of keyframes elsewhere. They are marked `"turn": true` in `colmap/views.json`. On a 32 s stretch with standing and fast turns: 25 frames instead of 32, all placed, poses within 0.2° of the camera's orientation (0.1° with every keyframe), 3:01 instead of 4:00 min.
+
+**Sharpness** is the variance of the Laplacian on a half-size grey copy, in the centre of each used lens and only where the mask keeps. Half size matters: on a test texture, a 4 px motion blur still scored 91 % of the sharp value on a 1/8 copy (what earlier versions used), but 36 % on a half-size one. The mask matters because you and the pole move with the camera and always look sharp. Scores compare frames of one run only.
 
 The pinhole remap tables are computed on a 4-pixel grid and interpolated (identical within OpenCV's 1/32-pixel map precision) and reused when you run again with the same views and mask.
 

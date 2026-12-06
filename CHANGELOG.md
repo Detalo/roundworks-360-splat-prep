@@ -2,6 +2,83 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0 – 2026-12-07
+
+**Matching**
+- **Loop search** (new under **COLMAP → Matching**: *Video pairs + loop search*, `--matcher loop`).
+  After the video pairs, COLMAP searches all images for the 50 that look most alike, wherever they
+  are in the recording, and compares those too. That ties a place you walked past more than once,
+  and what the back lens saw after the front lens, so those views no longer sit slightly apart in
+  the model, a common source of doubled objects in the splat. It uses COLMAP's vocabulary tree,
+  downloaded once (72 MB) and checked against its checksum. It costs time: 444 images on an
+  RTX 3060 took 4½ minutes more than Video pairs alone, so use it where you came back to a place.
+- **Several recordings in one model.** Once the project folder holds frames, *Frames already here:
+  Replace them | Add this recording* adds the next recording to them (`--append`). COLMAP matches
+  all frames together and adds the loop search by itself, which ties the recordings to each other;
+  when one cannot be tied to the others, the result says so. The pose check checks each
+  recording's path on its own.
+- **Features reused.** Running COLMAP again on unchanged images takes over the features found last
+  time, so trying another matching option or mapper skips that step.
+- **COLMAP on older NVIDIA cards.** Pascal and Volta cards (GTX 10 series, Quadro P, Titan V) get
+  no GPU code in COLMAP 4.2.1. On Windows the installer adds COLMAP 4.0.4, the last build that has
+  it: features and matching run with it on the GPU, mapping with 4.2.1 on the CPU. On a Quadro P1000
+  this halved the COLMAP time (8:08 → 4:30 for 230 images) with the same accuracy. Needs NVIDIA
+  driver 576 or newer.
+
+**Frames**
+- **Blurred keyframes are replaced.** A keyframe less than 70 % as sharp as the keyframes around it
+  gets a second look: the video is decoded for a quarter second on either side, and the sharpest
+  frame there replaces it when it is at least 15 % sharper. Only those spots are decoded, so
+  keyframes stay fast.
+- **Frames in fast turns.** With keyframes and the camera's motion data (Osmo 360), Auto adds frames
+  between two keyframes where the camera turned more than 30°, each the sharpest near its moment.
+  In a fast turn COLMAP lost most of the points it could follow from one frame to the next; in a
+  test the turn's frames went from 1,200–1,700 to 2,100–4,900 points each.
+- **Sharpness is measured more finely**: on a half-size copy instead of 1/8 (a 4 px motion blur
+  scored 91 % of sharp before, 36 % now), and only where the mask keeps, so you and the pole no
+  longer hide the blur. This also improves *Pick sharpest of* and *By movement*.
+- **Frames on the timeline.** Ticks above the timeline show the frames a run will take; dashed red
+  ones are left out because you stood still there.
+
+**Mask**
+- **Auto mask** (experimental), next to *Mask below*: finds what moves with the camera (you, the
+  selfie stick), also while the camera wobbles on the stick, using the Osmo 360's orientation.
+  It often misses parts of you, so check it by scrubbing before a run.
+
+**Training**
+- **Quality after training.** *Training → Measure quality* has Brush hold back every 8th image and
+  render the splat from those cameras; **Quality** shows each photo next to its render, the farthest
+  off first, with PSNR. It appears by itself once Brush has finished. To compare settings on one
+  recording; leave it off for the final splat.
+
+**App**
+- **Settings in the order of the work.** *Start* and *End* sit under **Source**; colour profile and
+  exposure have their own section, **Picture**; *Pick sharpest of* shows only when it applies.
+- **Run these stages stays in view** at the foot of the settings, with the time and disk estimate.
+- **Disk space.** The estimate also says how much the project will take, and warns when the drive
+  is too full.
+- **Time estimates tuned** with the timing reports sent in (RTX 3060 and M1).
+- **Debug report.** *Run log → Debug report* saves an anonymous text file of the last run to send
+  in: versions, computer, settings, frames with their sharpness, timings, result and the full log.
+  Paths, the recording's file name, user and computer names and e-mail addresses are replaced by
+  placeholders. Each run's log is kept in the project (`colmap/run_log.json`) for it.
+
+**Programs**
+- **Tested program versions.** The installer installs COLMAP and Brush in the version this release
+  was tested with (COLMAP 4.2.1, Brush 0.3.0) instead of whatever is newest. On Apple silicon Macs
+  COLMAP comes from COLMAP's own build in that version.
+- **Programs shows versions:** installed, tested, and a newer release when GitHub has one (checked
+  at most once a day). Roundworks never installs that one by itself.
+
+**Fixes**
+- **3D view:** moving the model with right-drag or Shift-drag follows the pointer sideways too.
+
+**Documentation:** what works only with `.OSV` files and what with ordinary videos, a tip about
+people walking through (they become see-through ghosts), the camera rig, the loop search, several
+recordings, the debug report and the older NVIDIA cards in the README and
+[docs/DETAILS.md](docs/DETAILS.md). The smoke test covers the new frame choice, sharpness, the
+debug report's anonymisation and the older-card check.
+
 ## 1.2.0 – 2026-12-05
 
 **Frames**

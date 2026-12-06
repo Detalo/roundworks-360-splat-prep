@@ -58,8 +58,12 @@ class Job:
         with self.lock:
             self.state["log"].append({"t": round(time.time() - self.state["started"], 1),
                                       "msg": str(msg), "v": verbose})
-            if len(self.state["log"]) > 4000:
-                self.state["log"] = self.state["log"][-3000:]
+            log = self.state["log"]
+            if len(log) > 4000:
+                # drop the oldest tool output first: Roundworks' own messages are what a report needs
+                tool = [i for i, e in enumerate(log) if e["v"]]
+                drop = set(tool[:len(log) - 3000]) if len(tool) >= len(log) - 3000 else set(range(len(log) - 3000))
+                self.state["log"] = [e for i, e in enumerate(log) if i not in drop]
         if not verbose:
             print(f"[{self.id}] {msg}", flush=True)
 
@@ -128,6 +132,10 @@ class Job:
             self.log(traceback.format_exc(), verbose=True)
             self._save_timings(False)
             self._fail("error", str(e))
+        finally:
+            from .debugreport import save_log
+            with self.lock:
+                save_log(self.project, self.state)
 
     def _save_timings(self, ok):
         """- timing summary for the UI and the project; only finished runs teach the estimates"""
@@ -161,7 +169,7 @@ class Job:
         if key == "train":
             trainer = self.opts.get("trainer", "brush")
             proc = trainers.launch(trainer, self.project, int(self.opts.get("steps", 30000)), self.log,
-                                   int(self.opts.get("max_res") or 0))
+                                   int(self.opts.get("max_res") or 0), bool(self.opts.get("measure_quality")))
             self.progress_for("train")(1.0, f"{trainer} started (PID {proc.pid}). Training continues there.")
             return {"trainer": trainer, "pid": proc.pid}
         raise ValueError(key)
@@ -177,7 +185,7 @@ CHOICES = {
     "lenses": ("both", "front", "back"),
     "colour": ("dji", "normal", "dlog", "custom"),
     "mapper": ("global", "incremental"),
-    "matcher": ("sequential", "exhaustive"),
+    "matcher": ("sequential", "loop", "exhaustive"),
     "colmap_device": ("auto", "cpu"),
     "trainer": ("brush", "lichtfeld"),
 }
@@ -220,6 +228,10 @@ def check_options(opts, duration=None, video_fps=None):
             raise ValueError(f"{k}: unknown choice {o[k]!r}.")
     if not isinstance(o.get("pose_check", True), bool):
         raise ValueError("pose_check: must be true or false.")
+    if not isinstance(o.get("measure_quality", False), bool):
+        raise ValueError("measure_quality: must be true or false.")
+    if not isinstance(o.get("append", False), bool):
+        raise ValueError("append: must be true or false.")
     stages = o.get("stages", [])
     if not isinstance(stages, list) or not set(stages) <= {k for k, _ in STAGES}:
         raise ValueError("Unknown stage.")
