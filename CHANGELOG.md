@@ -2,6 +2,13 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0-beta.12 – pre-release
+
+Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.11.
+
+- **Run log, Timings, Queue and the other panels** open over *Run these stages* again; the
+  settings' foot stayed on top of them since 1.3.0-beta.9.
+
 ## 1.3.0-beta.11 – pre-release
 
 Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.10.

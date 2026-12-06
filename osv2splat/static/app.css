@@ -346,7 +346,7 @@ input[aria-invalid=true] { border-color: var(--red); background: #f7ebe8; }
 .stage[data-status=pending] .n { color: var(--ink-3); }
 
 .log {
-  position: absolute; left: 0; right: 0; bottom: 100%;
+  position: absolute; left: 0; right: 0; bottom: 100%; z-index: 3; /* above the sticky run dock (2) */
   background: var(--paper-raised); border-top: 1px solid var(--rule);
   box-shadow: 0 -8px 24px rgb(28 29 31 / 0.08);
   display: flex; flex-direction: column; height: min(42vh, 360px);
