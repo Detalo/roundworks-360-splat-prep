@@ -63,6 +63,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check("download with wrong checksum refused", not left, f"left behind: {left}")
 
 # 4. the pose check tells single outliers from breaks, and ignores standing still
+import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from osv2splat.posecheck import find_problems  # noqa: E402
@@ -217,6 +218,14 @@ sc[:, 128] = 1.0                    # a lens seam, steady all the way up
 m = automask.mask_from(sc)
 check("auto mask: filled below a steady outline, seams left out",
       m[240, 260] == 1 and m[100, 260] == 0 and m[240, 60] == 0 and m[150, 128] == 0)
+ang = np.radians(20)
+Rz = np.array([[np.cos(ang), 0, np.sin(ang)], [0, 1, 0], [-np.sin(ang), 0, np.cos(ang)]])
+pic = np.zeros((64, 128), np.uint8)
+pic[40:50, 60:70] = 255
+back = automask._turn(automask._turn(pic, Rz, cv2.INTER_NEAREST), Rz.T, cv2.INTER_NEAREST)
+moved = automask._turn(pic, Rz, cv2.INTER_NEAREST)
+check("auto mask: turning a view there and back keeps it, one way moves it",
+      (back == pic).mean() > 0.995 and (moved != pic).any())
 a_img = np.full((8, 8, 3), 100, np.uint8)
 check("quality: PSNR of a picture with itself is the top value, a different one lower",
       quality.psnr(a_img, a_img, np.ones((8, 8), bool)) == 99.0

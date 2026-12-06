@@ -2,6 +2,17 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0-beta.4 – pre-release
+
+Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.3.
+
+- **Auto mask finds you while the camera wobbles.** Held on a stick, the camera tilts and turns
+  against your body with every step, so you did not stay put in the picture and were found only in
+  part. With the Osmo 360's own orientation, every frame is now first turned into a level view
+  facing the walking direction, where you do stay put; the mask found there is turned back into
+  every frame and joined, so it covers you in all of them (a little wider than before). Also finds
+  parts of you up to the horizon, and accepts a less exact match.
+
 ## 1.3.0-beta.3 – pre-release
 
 Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.2.
