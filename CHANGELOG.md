@@ -2,6 +2,19 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0-beta.5 – pre-release
+
+Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.4.
+
+- **Auto mask is marked experimental** in the app and the docs: it often misses parts of you,
+  so check it before a run.
+- **Quality appears by itself** once Brush has finished: the app looks again when you come back to
+  it, and every minute for a few hours after training was started with *Measure quality*.
+- **Tip about people walking through:** they become see-through ghosts in the splat (README and
+  the help for *Start*).
+- **Docs:** what works only with `.OSV` files and what with ordinary videos (README); what the
+  refined camera rig shows on the Osmo 360 and how it was tested in a splat (DETAILS, Camera rig).
+
 ## 1.3.0-beta.4 – pre-release
 
 Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.3.

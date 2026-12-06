@@ -118,6 +118,8 @@ COLMAP may *refine* the rig (mainly the few-centimetre gap between the lenses, w
 - After solving, the tool checks the refined rig. If the lenses drift more than half a frame step apart, or a view turns more than 1.5°, it solves again with the rig fixed.
 - If the camera moved less than 30 % of its distance to the surroundings, the result warns: depth and positions need movement, and a rig cannot replace that.
 
+**What the refined rig shows on the Osmo 360.** On every refined run of the test recording, COLMAP turned the back lens as a whole by **0.43–0.46°** against DJI's factory calibration (about 6 px at 1600 px) and moved it slightly; the five views of each lens stayed within 0.03° of each other. More connections between the lenses (the loop search: 338 instead of 81 shared points) did not change it, so it is likely a real difference to the factory values, and the refined rig takes care of it. To see whether it shows in the splat, the same 30 s were trained in Brush with the front lens only and with both lenses, and compared on the same 19 held-back front-lens views: 17.26 against 17.22 dB, no doubled edges, the version with both lenses a little softer (about 20 % less edge contrast). The visible ghosts in that test were people walking through the picture. With fewer than 15 frames the rig stays fixed at the factory values, so that 0.4° stays in.
+
 ## Pose check
 
 On by default; untick **COLMAP → Check camera poses and points** (command line: `--no-pose-check`) to keep the model exactly as COLMAP made it. Its aim: no frame with a wrong pose reaches the trainer, because a wrong pose shows up as an offset or a ghost in the splat. One pose per frame is checked, since the rig's views move together.

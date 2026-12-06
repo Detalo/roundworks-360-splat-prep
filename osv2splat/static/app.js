@@ -997,6 +997,7 @@ function rebuildLog() {
   appendLog(state.log, false);
 }
 function finishJob(s) {
+  if (s.status === "done" && s.result && s.result.train && $("measure-quality").checked) watchTraining();
   setTimings(s.timings || null);
   if (s.status === "done") { model.data = null; refreshProject(); }   // new model: 3D button, fresh data
   scheduleEstimate();  // a finished run has just taught the estimate
@@ -1646,6 +1647,20 @@ async function loadQuality() {
   }
 }
 $("btn-quality").addEventListener("click", () => setQualityOpen($("quality-drawer").hidden));
+// the trainer runs on its own: look again for its result when the page comes back into view,
+// and every minute for a few hours after training was started from here
+let trainWatch = null;
+function watchTraining() {
+  clearInterval(trainWatch);
+  const until = Date.now() + 6 * 3600 * 1000;
+  trainWatch = setInterval(() => {
+    if (Date.now() > until || !$("btn-quality").hidden) { clearInterval(trainWatch); return; }
+    if (!document.hidden && !(state.jobState && state.jobState.status === "running")) refreshProject();
+  }, 60000);
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && $("project").value.trim() && !(state.jobState && state.jobState.status === "running")) refreshProject();
+});
 $("btn-close-quality").addEventListener("click", () => { setQualityOpen(false); $("btn-quality").focus(); });
 
 // suggest a mask for what moves with the camera; added to what is painted, so it can be corrected
@@ -1922,7 +1937,8 @@ const HELP = [
     "Only used when every frame is decoded. Keyframes only has nothing to choose from."]],
   ["#start", "Start", [
     "Where in the video to begin, as <b>m:ss</b> or seconds. Empty means the beginning.",
-    "Scrub the preview and use <b>Set start here</b> to skip setting the camera down or walking off."]],
+    "Scrub the preview and use <b>Set start here</b> to skip setting the camera down or walking off.",
+    "People walking through the picture become see-through ghosts in the splat. Leave those stretches out, or film when nobody passes."]],
   ["#end", "End", [
     "Where in the video to stop, as <b>m:ss</b> or seconds. Empty means the end of the recording.",
     "<b>Set end here</b> under the preview fills it in."]],

@@ -83,6 +83,7 @@ The first start installs everything that is missing (Python, FFmpeg, COLMAP, Bru
 - **1–2 frames per second** is plenty at walking speed.
 - **Film with the normal colour profile**, not D-Log M. Roundworks reads from the file which profile you used and picks the matching colour setting by itself.
 - Walk through the space while filming: positions and depth need movement.
+- **People walking through the picture become see-through ghosts** in the splat, because they are in a different place in every frame. Film when nobody passes, or leave those stretches out with the time range.
 - Every setting has a small **i** next to it that explains what it does.
 
 ## What you get
