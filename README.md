@@ -38,7 +38,8 @@ An `.OSV` stores more than the picture. For every video frame the camera records
 - **Standing still:** the accelerometer shows when you stopped walking. Those frames add nothing and are left out, which saves COLMAP time.
 - **Pose check:** every camera position COLMAP works out is compared with the orientation the camera measured itself (they agree to about 0.2°). A frame placed wrongly is placed again or removed, and breaks in the path or a bent model are found before they turn into doubled walls in the splat.
 - **Gravity:** the finished model is turned upright, so down is down in the trainer.
-- **Keyframes:** decoding only the video's keyframes makes the Frames stage about four times faster.
+- **Keyframes:** decoding only the video's keyframes makes the Frames stage about four times faster. A blurred keyframe is swapped for the sharpest frame next to it.
+- **Fast turns:** where the camera turned more than 30° between two keyframes, frames are added in between, so COLMAP can still follow every view through the turn.
 
 COLMAP's result is checked too: an implausible camera rig is solved again with the factory geometry, a model that falls apart is retried with the other mapper, a step that fails on the GPU runs again on the CPU, and doubtful points are removed before training.
 
@@ -46,10 +47,11 @@ COLMAP's result is checked too: an implausible camera rig is solved again with t
 
 - **Time estimate before you start**, learned from every run on your computer, and the time left while it runs.
 - **Queue:** line up several recordings or parts of one and let them run one after another, e.g. overnight.
+- **Several recordings in one model:** add the next recording to a project's frames; COLMAP ties them together with its loop search.
 - **3D view** of the camera path and point cloud; click a camera to jump to that moment in the video.
 - **Timings** per step with your hardware, to compare computers.
 - **Debug report** of the last run to send in when something goes wrong: versions, computer, settings, timings and the full log, with paths, file names and user and computer names left out.
-- **One-click setup:** Python, FFmpeg, COLMAP and Brush are installed and checked against their published checksums; updates install from the release zip inside the app.
+- **One-click setup:** Python, FFmpeg, COLMAP and Brush are installed in the versions Roundworks was tested with and checked against their published checksums; updates install from the release zip inside the app.
 
 ## How it works
 

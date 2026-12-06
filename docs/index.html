@@ -489,7 +489,8 @@ code { font: inherit; font-weight: 600; }
         <li class="band"><span class="k">Standing still</span><span class="v"><b>Frames where you stopped walking are left out.</b><span>The accelerometer shows it; COLMAP saves the time.</span></span></li>
         <li class="band"><span class="k">Pose check</span><span class="v"><b>Every camera position is compared with the camera's own orientation.</b><span>They agree to about 0.2°; a frame placed wrongly is placed again or removed.</span></span></li>
         <li class="band"><span class="k">Gravity</span><span class="v"><b>The finished model stands upright.</b><span>Down is down when you open it in the trainer.</span></span></li>
-        <li class="band"><span class="k">Keyframes</span><span class="v"><b>Only the keyframes are decoded.</b><span>About four times faster than decoding every frame.</span></span></li>
+        <li class="band"><span class="k">Keyframes</span><span class="v"><b>Only the keyframes are decoded.</b><span>About four times faster than decoding every frame; a blurred one is swapped for the sharpest frame next to it.</span></span></li>
+        <li class="band"><span class="k">Fast turns</span><span class="v"><b>Frames are added where the camera turned quickly.</b><span>More than 30° between two keyframes: COLMAP can still follow every view through the turn.</span></span></li>
         <li class="band"><span class="k">Auto mask</span><span class="v"><b>Suggests a mask for you and the stick.</b><span>Experimental: found from what stays put while you walk; check it before a run.</span></span></li>
         <li class="band"><span class="k">Checks</span><span class="v"><b>A rig, a mapper or a GPU step that fails is tried again another way.</b><span>Doubtful points are removed before training.</span></span></li>
       </ul>
@@ -501,8 +502,10 @@ code { font: inherit; font-weight: 600; }
         <li class="band"><span class="k">Loop search</span><span class="v"><b>Places you walked past twice are tied together.</b><span>COLMAP looks for the images that look alike, wherever they are in the recording.</span></span></li>
         <li class="band"><span class="k">Quality</span><span class="v"><b>How close the splat comes to photos it never saw.</b><span>Each held-back photo next to its render, to compare settings.</span></span></li>
         <li class="band"><span class="k">Queue</span><span class="v"><b>Several recordings, one after another.</b><span>Frames and COLMAP for each, e.g. overnight.</span></span></li>
+        <li class="band"><span class="k">Several recordings</span><span class="v"><b>More than one recording in one model.</b><span>Add the next one to the project's frames; the loop search ties them together.</span></span></li>
         <li class="band"><span class="k">3D view</span><span class="v"><b>Camera path and point cloud, to turn and zoom.</b><span>Click a camera to jump to that moment in the video.</span></span></li>
         <li class="band"><span class="k">Setup</span><span class="v"><b>Python, FFmpeg, COLMAP and Brush in one go.</b><span>In the versions Roundworks was tested with, each checked against its published checksum.</span></span></li>
+        <li class="band"><span class="k">Debug report</span><span class="v"><b>Everything about a run in one file, to send in.</b><span>Versions, computer, settings, timings and the log, without paths, file names or user names.</span></span></li>
       </ul>
     </div>
   </div>
