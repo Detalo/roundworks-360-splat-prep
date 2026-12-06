@@ -104,15 +104,17 @@
           </div>
         </div>
         <p class="note" id="append-note"></p>
+        <div class="grid2">
+          <label class="field">Start <input type="text" id="start" class="num" placeholder="0:00" inputmode="decimal"></label>
+          <label class="field">End <input type="text" id="end" class="num" placeholder="end" inputmode="decimal"></label>
+        </div>
       </fieldset>
 
       <fieldset>
         <legend>Frames</legend>
         <div class="grid2">
           <label class="field">Per second <input type="number" id="fps" class="num" min="0.1" max="25" step="0.1" value="1"></label>
-          <label class="field">Pick sharpest of <input type="number" id="candidates" class="num" min="1" max="10" step="1" value="3"></label>
-          <label class="field">Start <input type="text" id="start" class="num" placeholder="0:00" inputmode="decimal"></label>
-          <label class="field">End <input type="text" id="end" class="num" placeholder="end" inputmode="decimal"></label>
+          <label class="field" id="cand-row">Pick sharpest of <input type="number" id="candidates" class="num" min="1" max="10" step="1" value="3"></label>
         </div>
         <label class="field">Frame source
           <select id="frame-source">
@@ -123,13 +125,11 @@
           </select>
         </label>
         <p class="note" id="frame-note"></p>
-        <div class="checks osv-only">
-          <label class="check"><input type="checkbox" id="match-exposure" checked> Even out exposure over time</label>
-          <label class="check"><input type="checkbox" id="match-lenses" checked> Match back lens to front lens</label>
-        </div>
-        <p class="note osv-only" id="exposure-note"></p>
-        <p class="note osv-only">Uses ISO and shutter from the file and the strip both lenses see. The preview shows the frames uncorrected.</p>
         <p class="note" id="decode-note"></p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Picture</legend>
         <label class="field">Colour profile of the recording
           <select id="colour">
             <option value="dji" selected>D-Log M → Rec.709 (DJI LUT)</option>
@@ -143,6 +143,12 @@
         </label>
         <p class="note" id="colour-note"></p>
         <p class="tip"><b>Tip:</b> for splats, film with the camera's <b>normal colour profile</b>, not D-Log M. Normal colours come out of the camera finished and consistent from shot to shot. D-Log M has to be converted, shows more noise in dark areas, and the exposure correction can only approximate its curve.</p>
+        <div class="checks osv-only">
+          <label class="check"><input type="checkbox" id="match-exposure" checked> Even out exposure over time</label>
+          <label class="check"><input type="checkbox" id="match-lenses" checked> Match back lens to front lens</label>
+        </div>
+        <p class="note osv-only" id="exposure-note"></p>
+        <p class="note osv-only">Uses ISO and shutter from the file and the strip both lenses see. The preview shows the frames uncorrected.</p>
       </fieldset>
 
       <fieldset>
@@ -208,17 +214,6 @@
         <p class="note" id="trainer-note"></p>
       </fieldset>
 
-      <fieldset>
-        <legend>Run these stages</legend>
-        <div class="stages">
-          <label class="check"><input type="checkbox" name="stage" value="extract" checked> Frames</label>
-          <label class="check"><input type="checkbox" name="stage" value="colmap" checked> COLMAP</label>
-          <label class="check"><input type="checkbox" name="stage" value="train"> Training</label>
-        </div>
-        <p class="note" id="stage-note"></p>
-        <p class="note" id="time-note"></p>
-      </fieldset>
-
       <details class="programs" id="programs">
         <summary>Programs</summary>
         <div id="tool-list"></div>
@@ -231,6 +226,17 @@
         <p class="note">Placeholders: {exe} {data} {out} {steps} {half} {maxres} {eval}</p>
         <button type="button" class="btn btn-sm" id="btn-save-tools">Save programs</button>
       </details>
+
+      <fieldset class="run-dock">
+        <legend>Run these stages</legend>
+        <div class="stages">
+          <label class="check"><input type="checkbox" name="stage" value="extract" checked> Frames</label>
+          <label class="check"><input type="checkbox" name="stage" value="colmap" checked> COLMAP</label>
+          <label class="check"><input type="checkbox" name="stage" value="train"> Training</label>
+        </div>
+        <p class="note" id="stage-note"></p>
+        <p class="note" id="time-note"></p>
+      </fieldset>
     </form>
   </aside>
 </main>

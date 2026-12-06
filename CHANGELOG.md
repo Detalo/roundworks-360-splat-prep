@@ -2,6 +2,16 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0-beta.9 – pre-release
+
+Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.8.
+
+- **Settings in the order of the work.** *Start* and *End* moved to **Source**, next to the
+  recording they cut. Colour profile and exposure have their own section, **Picture**.
+  *Pick sharpest of* only shows when it applies (every frame decoded).
+- **Run these stages stays in view** at the foot of the settings, with the time and disk
+  estimate, so what Run will do is always visible.
+
 ## 1.3.0-beta.8 – pre-release
 
 Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.7.

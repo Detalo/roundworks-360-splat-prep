@@ -815,13 +815,13 @@ function updateNotes() {
   const fn = $("frame-note");
   const fsrc = $("frame-source").value;
   if (state.plan && state.plan.frame_mode === "motion") {
-    $("candidates").disabled = true;
+    $("cand-row").hidden = true;
     fn.textContent = `${fsrc === "auto" ? "Auto: " : ""}frames by movement, from the camera's motion data: `
       + `one per ${(1 / (Number($("fps").value) || 1)).toFixed(1).replace(/\.0$/, "")} s of walking, more while turning, `
       + `none while standing. The sharpest frame near each moment is kept.`;
   } else if (state.plan && state.plan.frame_mode) {
     const kf = state.plan.frame_mode === "keyframes";
-    $("candidates").disabled = kf;
+    $("cand-row").hidden = kf;   // keyframes: nothing to choose between
     const rate = state.plan.frame_rate;
     const still = state.plan.frame_still || 0;
     fn.textContent = kf
@@ -829,7 +829,10 @@ function updateNotes() {
         + (still ? ` ${still} taken while standing still are left out (camera's motion data).` : "")
       : `${fsrc === "auto" ? "Auto: " : ""}every frame is decoded and the sharpest of ${$("candidates").value} is kept. Slower, but any frame rate.`
         + (fsrc === "keyframes" ? " This file has no usable keyframe index." : "");
-  } else fn.textContent = fsrc === "keyframes" ? "Keyframes only: fast, at most one per second on the Osmo 360." : "";
+  } else {
+    $("cand-row").hidden = fsrc === "keyframes" || fsrc === "motion";
+    fn.textContent = fsrc === "keyframes" ? "Keyframes only: fast, at most one per second on the Osmo 360." : "";
+  }
 
   const lc = segValue("lenses") || "both";
   $("match-lenses").disabled = lc !== "both";  // nothing to match with a single lens
@@ -873,7 +876,7 @@ function updateNotes() {
   else if (!st.includes("extract") && state.project && !state.project.frames) sn.innerHTML = '<span class="bad">This project has no frames yet.</span> Include Frames.';
   else if (st.includes("train") && !st.includes("colmap") && state.project && !state.project.sparse) sn.innerHTML = '<span class="bad">This project has no COLMAP model yet.</span> Include COLMAP.';
   else if (st.includes("extract") && state.project && state.project.frames && segValue("append-mode") === "append") sn.textContent = "";
-  else if (st.includes("extract") && state.project && state.project.frames) sn.textContent = "Frames will be extracted again and replace the existing ones. To keep them and add this recording, choose Add this recording under Project folder.";
+  else if (st.includes("extract") && state.project && state.project.frames) sn.textContent = `Replaces the ${nf.format(state.project.frames)} frames in the project (see Frames already here).`;
   else sn.textContent = "";
 }
 async function refreshProject() {
