@@ -129,6 +129,19 @@ check("frames: two added in a 90° turn, none while still",
       len(added) == 2 and all(1.0 < t < 2.0 for t in added) and abs(added[0] - 1.33) < 0.05 and abs(added[1] - 1.67) < 0.05,
       str(added))
 
+# COLMAP 4.0.4 for GPU features: only Pascal/Volta on Windows with a CUDA 12.9 driver
+from osv2splat import gpu as _gpu  # noqa: E402
+
+_saved = (_gpu._nvidia, _gpu.IS_WIN)
+_gpu.IS_WIN = True
+wanted = []
+for cc, drv in ((6.1, "582.99"), (7.0, "580.10"), (7.5, "582.99"), (6.1, "560.94"), (5.2, "582.99")):
+    _gpu._nvidia = {"name": "test", "cc": cc, "driver": drv}
+    wanted.append(_gpu.old_gpu_colmap_wanted())
+_gpu._nvidia, _gpu.IS_WIN = _saved
+check("colmap: 4.0.4 helper only for Pascal/Volta with driver 576+", wanted == [True, True, False, False, False],
+      str(wanted))
+
 # frame sharpness: a 4 px motion blur must clearly lower the score; the masked part must not count
 import types  # noqa: E402
 

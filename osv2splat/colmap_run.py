@@ -9,7 +9,6 @@
 """
 from __future__ import annotations
 
-import functools
 import json
 import re
 import shutil
@@ -24,7 +23,7 @@ import numpy as np
 
 from . import geometry as g, timing
 from .extract import MIN_FRAMES, Cancelled
-from .gpu import colmap_gpu
+from .gpu import OLD_GPU_COLMAP, colmap_gpu, old_gpu_colmap
 from .tools import tool_env, tool_path, utf8
 
 PROGRESS_RE = re.compile(r"\[(\d+)/(\d+)\]")
@@ -396,7 +395,14 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
         gpu_note = "COLMAP runs on the CPU (chosen in the settings)."
     gpu = "1" if use_gpu else "0"
     log(gpu_note)
-    _run = functools.partial(run_cmd, env=env)
+    # Pascal/Volta cards: features and matching with COLMAP 4.0.4 on the GPU, the rest with the tested COLMAP
+    helper = old_gpu_colmap() if use_gpu else None
+
+    def exe(gpu):
+        return helper if helper and gpu == "1" else colmap
+
+    def _run(cmd, *a, **k):
+        return run_cmd(cmd, *a, env=None if helper and cmd[0] == helper else env, **k)
     state = {"gpu": gpu}
     t_all = time.perf_counter()
     rec = timing.current()
@@ -464,7 +470,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     stage("features", 0, "Finding features…")
     def feat_cmd(gpu):
         _remove_db(db)  # a failed GPU attempt leaves a half-filled database behind
-        cmd = [colmap, "feature_extractor",
+        cmd = [exe(gpu), "feature_extractor",
                "--database_path", db, "--image_path", project / "images",
                *(["--ImageReader.camera_model", "SIMPLE_RADIAL", "--ImageReader.single_camera", "1"] if video else
                  ["--ImageReader.camera_model", "PINHOLE", "--ImageReader.single_camera_per_folder", "1",
@@ -490,7 +496,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     t0 = time.perf_counter()
     timing.begin_step("features")
     # the same images as last time (and the same COLMAP, size and device): take the features found then
-    feat_key = features_key(project, work, _line, video, size, state["gpu"], opts.get("max_features"))
+    feat_key = features_key(project, work, _line + (" + " + helper if helper else ""), video, size, state["gpu"], opts.get("max_features"))
     reused = reuse_features(work, db, feat_key)
     if reused:
         state["gpu"] = reused.get("device_flag", state["gpu"])
@@ -524,7 +530,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
             log("Rig check: " + msg)
         stage("rig", 0, "Configuring rig…")
         try:
-            _run([colmap, "rig_configurator", "--database_path", db, "--rig_config_path", work / "rig.json"],
+            _run([exe(state["gpu"]), "rig_configurator", "--database_path", db, "--rig_config_path", work / "rig.json"],
                  log, cancel)
         except RuntimeError as e:
             # without the rig COLMAP still works, only less robustly: keep going and say so clearly
@@ -560,11 +566,11 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
 
     def match_cmd(gpu):
         if matcher == "exhaustive":
-            return [colmap, "exhaustive_matcher", "--database_path", db, "--FeatureMatching.use_gpu", gpu]
+            return [exe(gpu), "exhaustive_matcher", "--database_path", db, "--FeatureMatching.use_gpu", gpu]
         if matcher == "video":
-            return [colmap, "sequential_matcher", "--database_path", db, "--FeatureMatching.use_gpu", gpu,
+            return [exe(gpu), "sequential_matcher", "--database_path", db, "--FeatureMatching.use_gpu", gpu,
                     "--SequentialMatching.overlap", str(int(opts.get("overlap", 10)))]
-        return [colmap, "matches_importer", "--database_path", db, "--FeatureMatching.use_gpu", gpu,
+        return [exe(gpu), "matches_importer", "--database_path", db, "--FeatureMatching.use_gpu", gpu,
                 "--match_list_path", work / "pairs.txt", "--match_type", "pairs"]
 
     t0 = time.perf_counter()
@@ -582,7 +588,9 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
         log(f"Loop search: each image is compared with the {n_look} that look most alike, wherever they are "
             "in the recording.")
         before = count_matched_pairs(db)
-        gpu_step(lambda gpu: [colmap, "vocab_tree_matcher", "--database_path", db, "--FeatureMatching.use_gpu", gpu,
+        # the tested COLMAP, on the CPU with the helper: its vocabulary tree is made for that version
+        gpu_step(lambda gpu: [colmap, "vocab_tree_matcher", "--database_path", db,
+                              "--FeatureMatching.use_gpu", "0" if helper else gpu,
                               "--VocabTreeMatching.vocab_tree_path", vocab_tree,
                               "--VocabTreeMatching.num_images", str(n_look)], loop_line)
         after = count_matched_pairs(db)
@@ -623,6 +631,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     lens = "1" if video else "0"  # the Osmo's lenses are calibrated; a plain video's lens is only estimated
 
     def map_cmd(gpu):
+        gpu = "0" if helper else gpu   # the mapping runs with the tested COLMAP, which has no code for this card
         mapper_state["calls"] = mapper_state.get("calls", 0) + 1
         refine = refine_state["refine"]
         for d_ in raw.iterdir():
@@ -681,7 +690,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
         best, reg, n_models = map_and_pick()
         check = analyze_model(best, views)
     took("mapping", t0, images=total_images, mapper=mapper_state["mapper"], attempts=mapper_state.get("calls", 1),
-         device=device())
+         device="cpu" if helper else device())
     if video:
         log("Camera: one lens, focal length and distortion estimated by COLMAP.")
     elif rig_warning:
@@ -742,7 +751,8 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     if rec is not None:
         rec.add("other", time.perf_counter() - t_all - sum(timed))
         timing.facts(colmap=f"{(_line or 'COLMAP').split('(')[0].replace('COLMAP', '').strip() or '?'} ({'CUDA build' if _cuda else 'no CUDA'}), "
-                            f"ran on the {device().upper()}")
+                            + (f"features and matching with {OLD_GPU_COLMAP} on the GPU, mapping on the CPU"
+                               if helper and device() == "gpu" else f"ran on the {device().upper()}"))
     if rig_warning:
         warning = rig_warning + (" " + warning if warning else "")
     return {"registered": reg, "total": total_images, "points": pts, "models": n_models,

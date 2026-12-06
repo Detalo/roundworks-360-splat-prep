@@ -31,6 +31,7 @@ UA = "Roundworks-installer"
 TOOLS_DIR = (Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "OSV2Splat" / "tools"
              if IS_WIN else CONFIG_DIR / "tools")
 BRUSH_MAC_DIR = Path.home() / "Applications" / "Brush"
+OLD_GPU_DIR = TOOLS_DIR / "colmap-cuda12"   # COLMAP 4.0.4 for Pascal/Volta cards, see gpu.OLD_GPU_COLMAP
 
 
 # ---------------------------------------------------------------- helpers
@@ -225,9 +226,14 @@ def plan():
             steps.append(dict(key="lichtfeld", label="LichtFeld Studio", action="manual",
                               detail="optional. Get the Windows build from https://github.com/MrNeRF/LichtFeld-Studio "
                                      "(needs an NVIDIA GPU, driver 570+), then set its path under Programs."))
-        from .gpu import nvidia_info, nvidia_usable_for_colmap
+        from .gpu import OLD_GPU_COLMAP, nvidia_info, nvidia_usable_for_colmap, old_gpu_colmap, old_gpu_colmap_wanted
         usable, why = nvidia_usable_for_colmap()
-        if not nvidia_info():
+        if old_gpu_colmap_wanted():
+            if not old_gpu_colmap():
+                steps.append(_github("colmap_cuda12", f"COLMAP {OLD_GPU_COLMAP} (CUDA 12, features and matching on your GPU)",
+                                     "colmap/colmap", lambda a: pick(a, r"colmap-x64-windows-cuda\.zip"),
+                                     OLD_GPU_DIR, ["colmap.exe"], tag=OLD_GPU_COLMAP, keep=False))
+        elif not nvidia_info():
             steps.append(dict(key="driver", label="NVIDIA driver", action="skip",
                               detail="no NVIDIA GPU found. COLMAP runs on the CPU, train with Brush."))
         elif not usable:
@@ -250,12 +256,13 @@ HOMEBREW_HINT = ("Homebrew is not installed (it needs your password, so it is no
                  '    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"')
 
 
-def _github(key, label, repo, chooser, dest, exe_names, also=None):
+def _github(key, label, repo, chooser, dest, exe_names, also=None, tag=None, keep=True):
     """- step that downloads, checks and unpacks a program from a GitHub release
-    - COLMAP and Brush: the release this Roundworks was tested with (versions.TESTED), else the latest"""
+    - COLMAP and Brush: the release this Roundworks was tested with (versions.TESTED), else the latest
+    - tag: this release instead; keep=False: found by its folder, not saved as the program's path"""
     from .versions import TESTED
     step = dict(key=key, label=label, action="download", repo=repo)
-    pinned = TESTED.get(key, (None, None))[1]
+    pinned = tag or TESTED.get(key, (None, None))[1]
     try:
         tag, assets = latest_assets(repo, pinned)
         asset = chooser(assets)
@@ -283,7 +290,8 @@ def _github(key, label, repo, chooser, dest, exe_names, also=None):
             raise RuntimeError(f"{label}: {', '.join(exe_names)} not found in the download")
         if not IS_WIN:
             exe.chmod(exe.stat().st_mode | 0o111)
-        remember(key, exe)
+        if keep:
+            remember(key, exe)
         if also:
             other = find_file(dest, also[1])
             if other:

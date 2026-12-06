@@ -116,7 +116,7 @@ Everything else works for both: keyframe decoding, the pose check of the camera 
 
 - **Cameras:** DJI Osmo 360 `.OSV` files. Other 360° cameras (Insta360 `.insv`, GoPro Max) are not supported; ordinary single-lens videos work, but COLMAP has to estimate their lens, which is less exact.
 - **Systems:** macOS on Apple silicon and Windows. Intel Macs are untested, Windows less tested than macOS. Linux is not supported yet.
-- **Speed:** on a Mac, COLMAP runs on the CPU only. 30 frames × 10 views take about 3–5 minutes on an M1; long recordings take much longer. The app shows an estimate for your settings before you start, and learns from every run how fast your computer is. On Windows, COLMAP uses an NVIDIA GPU of the Turing generation or newer (GTX 16, RTX 20 and later); older cards fall back to the CPU.
+- **Speed:** on a Mac, COLMAP runs on the CPU only. 30 frames × 10 views take about 3–5 minutes on an M1; long recordings take much longer. The app shows an estimate for your settings before you start, and learns from every run how fast your computer is. On Windows, COLMAP uses an NVIDIA GPU of the Turing generation or newer (GTX 16, RTX 20 and later); on older cards (Pascal, Volta, driver 576+) the installer adds COLMAP 4.0.4 for GPU features and matching; anything older runs on the CPU.
 - **Training on a Mac:** Brush only; LichtFeld Studio needs an NVIDIA GPU.
 - **Movement:** standing still or turning on the spot gives COLMAP no depth. Walk through the space.
 

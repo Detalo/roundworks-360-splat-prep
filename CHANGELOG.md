@@ -11,6 +11,11 @@ Beta for testing, from the `beta/loop-search` branch. Includes everything from 1
   its moment, decoded just there. In a fast turn COLMAP lost most of the points it could follow from
   one frame to the next; now every view still overlaps the frame before. The note under *Frame
   source* says how many are added, and the ticks on the timeline show them.
+- **COLMAP on older NVIDIA cards.** Pascal and Volta cards (GTX 10 series, Quadro P, Titan V) get
+  no GPU code in the tested COLMAP 4.2.1. On Windows the installer now adds COLMAP 4.0.4 next to it,
+  the last build that still has it, and features and matching run with it on the GPU; mapping stays
+  with 4.2.1 on the CPU. On a Quadro P1000 this halved the COLMAP time (8:08 → 4:30 for 230 images)
+  with the same accuracy and more points (25,700 instead of 17,700). Needs NVIDIA driver 576 or newer.
 - **Run log, Timings, Queue and the other panels** open over *Run these stages* again; the
   settings' foot stayed on top of them since 1.3.0-beta.9.
 
