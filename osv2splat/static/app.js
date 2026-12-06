@@ -825,7 +825,7 @@ function updateNotes() {
     const rate = state.plan.frame_rate;
     const still = state.plan.frame_still || 0;
     fn.textContent = kf
-      ? `${fsrc === "auto" ? "Auto: " : ""}only keyframes are decoded, ${rate} per second. About 4× faster; no sharpest-of choice.`
+      ? `${fsrc === "auto" ? "Auto: " : ""}only keyframes are decoded, ${rate} per second. About 4× faster; a blurred keyframe is swapped for the sharpest frame near it.`
         + (still ? ` ${still} taken while standing still are left out (camera's motion data).` : "")
       : `${fsrc === "auto" ? "Auto: " : ""}every frame is decoded and the sharpest of ${$("candidates").value} is kept. Slower, but any frame rate.`
         + (fsrc === "keyframes" ? " This file has no usable keyframe index." : "");
@@ -1972,8 +1972,9 @@ const HELP = [
     "How many moments per second of video become pictures. <b>1–2</b> is plenty at walking speed; more helps where the camera turns quickly.",
     "Every frame becomes one image per view, so this multiplies the image count and the COLMAP time."]],
   ["#candidates", "Pick sharpest of", [
-    "For each output frame, this many neighbouring frames are decoded and the sharpest one is kept. That reduces motion blur.",
-    "Only used when every frame is decoded. Keyframes only has nothing to choose from."]],
+    "For each output frame, this many frames spread over the time to the next one are compared and the sharpest is kept. That reduces motion blur.",
+    "Sharpness is measured inside the mask, so you and the pole, which move with the camera and always look sharp, do not count.",
+    "Only used when every frame is decoded. With keyframes, a keyframe clearly more blurred than the ones around it is swapped for the sharpest frame within a quarter second of it."]],
   ["#start", "Start", [
     "Where in the video to begin, as <b>m:ss</b> or seconds. Empty means the beginning.",
     "Scrub the preview and use <b>Set start here</b> to skip setting the camera down or walking off.",
@@ -1983,7 +1984,7 @@ const HELP = [
     "Where in the video to stop, as <b>m:ss</b> or seconds. Empty means the end of the recording.",
     "<b>Set end here</b> under the preview fills it in."]],
   ["#frame-source", "Frame source", [
-    "<b>Keyframes only:</b> the camera stores one complete picture per second. Decoding only those is about 4× faster, but allows at most one frame per second and no sharpness picking.",
+    "<b>Keyframes only:</b> the camera stores one complete picture per second. Decoding only those is about 4× faster, but allows at most one frame per second. A keyframe clearly more blurred than the ones around it is swapped for the sharpest frame near it.",
     "<b>Every frame:</b> decodes the whole video. Any frame rate, with the sharpest of several candidates kept.",
     "<b>By movement:</b> uses the motion data the camera records (Osmo 360). While walking, <b>Per second</b> frames per second; while standing none; while turning one per 30° (an ordinary camera: 15°), also between keyframes. For very fast turns. Decodes the whole video, so it is slower, and the frames between keyframes are a little softer.",
     "<b>Auto:</b> keyframes up to one per second, every frame above that. With the camera's motion data (Osmo 360), keyframes taken while you stood still are left out: the same spot adds nothing, and it saves COLMAP time."]],

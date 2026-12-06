@@ -2,6 +2,22 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0-beta.10 – pre-release
+
+Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.9.
+
+- **Blurred keyframes are replaced.** With keyframes (the default up to one frame per second),
+  a keyframe less than 70 % as sharp as the keyframes around it now gets a second look: the video
+  is decoded for a quarter second on either side, and the sharpest frame there replaces it when it
+  is at least 15 % sharper. Turning, a door or a jolt no longer leaves a soft frame in the set.
+  Only those spots are decoded, so the speed of keyframes stays (a few seconds per checked
+  keyframe with 8K footage).
+- **Sharpness is measured more finely.** On a half-size copy instead of 1/8, where a slight motion
+  blur hardly showed (a 4 px blur scored 91 % of sharp before, 36 % now), and only where the mask
+  keeps: you and the pole move with the camera and always look sharp, so they hid the blur. This
+  also improves *Pick sharpest of* and *By movement*.
+- The help for *Pick sharpest of* now says how the candidates are spread.
+
 ## 1.3.0-beta.9 – pre-release
 
 Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.8.

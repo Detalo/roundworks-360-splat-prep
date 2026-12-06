@@ -1,8 +1,10 @@
 """Video -> sharp frames -> pinhole views + masks, written into the project folder.
 
 - ffmpeg decodes both lenses side by side (hstack) and pipes raw BGR frames
-- keyframe mode: only the keyframes are decoded (fast, no choice)
-- every-frame mode: sharpest of N candidates per output frame (Laplacian variance)
+- keyframe mode: only the keyframes are decoded (fast); a keyframe clearly blurred against its
+  neighbours is swapped for the sharpest frame decoded just around it
+- every-frame mode: sharpest of N candidates per output frame
+- sharpness: Laplacian variance on a half-size copy, inside the mask (class Sharpness)
 - each frame: brightness tables, then one remap per view, written by a thread pool
 """
 from __future__ import annotations
@@ -104,6 +106,10 @@ def grab_frame(info, t, lut=None, scale=None):
 TURN_STEP_360 = 30.0    # a 360° camera: every view still overlaps its neighbour frame's
 TURN_STEP_VIDEO = 15.0  # an ordinary camera sees far less, so it needs a frame sooner
 MOTION_DECODE_FPS = 10  # frames decoded per second to pick the sharpest near each wanted moment
+KF_REPLACE_BELOW = 0.7  # a keyframe less sharp than this share of the keyframes around it gets a closer look
+KF_MIN_GAIN = 1.15      # ... and is replaced only by a frame at least this much sharper
+KF_WINDOW = 0.25        # seconds on either side of it that are searched
+KF_WINDOW_FPS = 30      # frames per second decoded there
 
 
 def movement(info):
@@ -161,16 +167,62 @@ def _centre_disc(h):
     return ((xx - h / 2) ** 2 + (yy - h / 2) ** 2) < (0.38 * h) ** 2
 
 
-def sharpness(frame, info, lenses=(0, 1)):
-    """- Laplacian variance on a 1/8 copy; for fisheyes only the centre of each used lens"""
-    small = cv2.resize(frame, (frame.shape[1] // 8, frame.shape[0] // 8), interpolation=cv2.INTER_AREA)
-    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    if info.kind == "video":
-        return float(cv2.Laplacian(gray, cv2.CV_32F).var())
-    h = gray.shape[0]
-    disc = _centre_disc(h)
-    lap = cv2.Laplacian(gray, cv2.CV_32F)
-    return float(sum(lap[:, li * h:(li + 1) * h][disc].var() for li in lenses))
+SHARP_SCALE = 2  # measured on a half-size copy: at 1/8 a 4 px motion blur still scored 91 % of sharp, at 1/2 36 %
+
+
+def lens_mask(lens, li, eq_mask, size):
+    """- which pixels of one fisheye lens, scaled to size x size, the painted mask keeps
+    - inverts the lens model: pixel -> angle from the axis -> direction -> equirect mask"""
+    s = size / lens.height
+    ts = np.linspace(0, np.radians(120), 6000)
+    r = g.lens_radius(ts, lens.k)
+    grow = int(np.argmax(np.diff(r) <= 0)) or len(r) - 1   # the radius grows up to here
+    yy, xx = np.mgrid[:size, :size].astype(np.float32) + 0.5
+    x, y = (xx - lens.cx * s) / (lens.fx * s), (yy - lens.cy * s) / (lens.fy * s)
+    th = np.interp(np.hypot(x, y), r[:grow], ts[:grow])
+    ph = np.arctan2(y, x)
+    d_lens = np.stack([np.sin(th) * np.cos(ph), np.sin(th) * np.sin(ph), np.cos(th)], -1)
+    H, W = eq_mask.shape[:2]
+    u, v = g.dirs_to_equirect(d_lens @ g.R_LENS_FROM_RIG[li], W, H)   # d_lens = d_rig @ R.T, so d_rig = d_lens @ R
+    return cv2.remap(eq_mask, u, v, cv2.INTER_NEAREST, borderMode=cv2.BORDER_WRAP) > 127
+
+
+class Sharpness:
+    """Sharpness score for choosing between frames of one recording.
+    - variance of the Laplacian on a half-size grey copy
+    - fisheyes: only the centre of each used lens (the rim is always soft) and only where the mask
+      keeps: you and the pole move with the camera, so they stay sharp and would hide the blur
+    - comparable between frames of one run only"""
+
+    def __init__(self, info, eq_mask=None, lenses=(0, 1)):
+        self.video = info.kind == "video"
+        self.lenses = (0,) if self.video else tuple(lenses)
+        w, h = frame_size(info)
+        self.size = (w // SHARP_SCALE, h // SHARP_SCALE)
+        hh = self.size[1]
+        if self.video:
+            m = np.ones((hh, self.size[0]), bool)
+            if eq_mask is not None:
+                x0, y0, bw, bh = g.fit_box(w, h, eq_mask.shape[1], eq_mask.shape[0])
+                m = cv2.resize(eq_mask[y0:y0 + bh, x0:x0 + bw], self.size, interpolation=cv2.INTER_NEAREST) > 127
+            self.masks = [m if m.mean() > 0.05 else np.ones_like(m)]
+            return
+        disc = _centre_disc(hh)
+        self.masks = []
+        for li in self.lenses:
+            m = disc
+            if eq_mask is not None:
+                mk = disc & lens_mask(info.lenses[li], li, eq_mask, hh)
+                m = mk if mk.mean() > 0.05 else disc   # almost all masked: the centre is better than nothing
+            self.masks.append(m)
+
+    def __call__(self, frame):
+        small = cv2.resize(frame, self.size, interpolation=cv2.INTER_AREA)
+        lap = cv2.Laplacian(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), cv2.CV_32F)
+        if self.video:
+            return float(lap[self.masks[0]].var())
+        hh = self.size[1]
+        return float(sum(lap[:, li * hh:(li + 1) * hh][m].var() for li, m in zip(self.lenses, self.masks)))
 
 
 _maps_cache = {"key": None, "maps": None}
@@ -257,7 +309,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
         kf_keep = {i for i, t in enumerate(kf_times) if t in wanted}
         cand, rate = 1, None
         expected = fplan["count"]
-        log(f"Frames: keyframes only, {fplan['rate']:g} per second (fast; no sharpest-of choice)."
+        log(f"Frames: keyframes only, {fplan['rate']:g} per second (fast; blurred ones are replaced afterwards)."
             + (f" Left out {fplan['still']} taken while standing still (from the camera's motion data)."
                if fplan.get("still") else ""))
     else:
@@ -357,6 +409,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
 
     w, h = frame_size(info)
     fsize = w * h * 3
+    score = Sharpness(info, eq_mask, lenses)
     # remap, LUT and JPEG encoding release the GIL, so writing scales with the cores; each task
     # holds one full side-by-side frame (~88 MB), so at most 6 are in flight
     pool = ThreadPoolExecutor(max_workers=max(2, min(6, os.cpu_count() or 4)))
@@ -374,6 +427,16 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
                 with open(path, "wb") as f:
                     f.write(png)
 
+    def read_frame(proc, buf):
+        """- next raw frame from ffmpeg into buf; False at the end"""
+        view, got = memoryview(buf), 0
+        while got < fsize:
+            k = proc.stdout.readinto(view[got:got + (4 << 20)])
+            if not k:
+                return False
+            got += k
+        return True
+
     def run(decoder):
         cmd = ffmpeg_cmd(info, start, end, rate, lut_path, decoder=decoder, keyframes=kf_mode)
         log("ffmpeg " + " ".join(cmd[1:]))
@@ -387,14 +450,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             while True:
                 if cancel.is_set():
                     raise Cancelled()
-                view = memoryview(buf)
-                got = 0
-                while got < fsize:
-                    k = proc.stdout.readinto(view[got:got + (4 << 20)])
-                    if not k:
-                        break
-                    got += k
-                if got < fsize:
+                if not read_frame(proc, buf):
                     break
                 frame = np.frombuffer(buf, np.uint8).reshape(h, w, 3).copy()
                 if motion_mode:
@@ -411,22 +467,22 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
                     if j[0] >= len(targets):
                         break
                     if t >= targets[j[0]] - window:
-                        s = sharpness(frame, info, lenses)
+                        s = score(frame)
                         if best is None or s > best[0]:
                             best = (s, frame, t)
                     continue
-                # with keyframes there is nothing to choose between, so skip the sharpness score
-                s = 0.0 if kf_mode else sharpness(frame, info, lenses)
                 if kf_mode:
                     t = kf_times[n] if n < len(kf_times) else (kf_times[-1] if kf_times else start) + (n - len(kf_times) + 1)
                     n += 1
                     if (n - 1) not in kf_keep:
                         continue
+                    s = score(frame)   # scored to find blurred keyframes afterwards
                     out_idx += 1
                     _flush(out_idx, (s, frame, t))
                     progress(min(0.999, out_idx / max(1, expected)), f"Frame {out_idx} of ~{expected}")
                     continue
                 t = start + n / rate
+                s = score(frame)
                 if best is None or s > best[0]:
                     best = (s, frame, t)
                 n += 1
@@ -452,20 +508,78 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
         idx += offset
         s, frame, t = best
         fm = {"index": idx, "time": round(t, 3), "sharpness": round(s, 1), "source": src_i}
-        tables = None
-        if leveler is not None or matcher is not None:
-            stops = leveler.stops(t) if leveler is not None else np.zeros(2)
-            ratio = matcher.update(frame) if matcher is not None else np.ones(3)
-            g0 = np.full(3, 2.0 ** stops[0])
-            g1 = 2.0 ** stops[1] / ratio  # BGR
-            tables = [make_table(g0, lut_applied), make_table(g1, lut_applied)]
-            fm.update(stops=[round(float(x), 3) for x in stops], lens_ratio_bgr=[round(float(x), 4) for x in ratio])
+        tables = brightness(fm, t, matcher.update(frame) if matcher is not None else None)
         frames_meta.append(fm)
         # bound memory: at most 6 frames queued
         while len([p for p in pending if not p.done()]) >= 6:
             pending[0].result()
             pending.pop(0)
         pending.append(pool.submit(write, idx, frame, tables))
+
+    def brightness(fm, t, ratio):
+        """- brightness tables for a frame at time t, noted in its frame entry"""
+        if leveler is None and matcher is None:
+            return None
+        stops = leveler.stops(t) if leveler is not None else np.zeros(2)
+        ratio = np.ones(3) if ratio is None else np.asarray(ratio, float)
+        g0 = np.full(3, 2.0 ** stops[0])
+        g1 = 2.0 ** stops[1] / ratio  # BGR
+        fm.update(stops=[round(float(x), 3) for x in stops], lens_ratio_bgr=[round(float(x), 4) for x in ratio])
+        return [make_table(g0, lut_applied), make_table(g1, lut_applied)]
+
+    def window_best(decoder, t0, t1, rate):
+        """- (score, frame, time) of the sharpest frame between t0 and t1, every frame at up to rate"""
+        cmd = ffmpeg_cmd(info, t0, t1, rate, lut_path, decoder=decoder)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        best, n, buf = None, 0, bytearray(fsize)
+        try:
+            while read_frame(proc, buf):
+                if cancel.is_set():
+                    raise Cancelled()
+                frame = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
+                s = score(frame)
+                if best is None or s > best[0]:
+                    best = (s, frame.copy(), t0 + n / rate)
+                n += 1
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+        decoded[0] += n
+        return best
+
+    def replace_blurred(decoder):
+        """- keyframes clearly less sharp than the keyframes around them are swapped for the
+          sharpest frame within KF_WINDOW s, decoded just there (turning, a door, a jolt)"""
+        times = [f["time"] for f in frames_meta]
+        sharp = [f["sharpness"] for f in frames_meta]
+        from .posecheck import blurred
+        flagged = sorted(blurred(list(range(len(sharp))), dict(enumerate(sharp)), KF_REPLACE_BELOW))
+        if not flagged:
+            return 0
+        rate = min(info.fps, KF_WINDOW_FPS)
+        log(f"Frames: {len(flagged)} keyframe(s) blurred compared with the ones around them; "
+            f"looking for a sharper frame within ±{KF_WINDOW:g} s of each.")
+        swapped = 0
+        for k, i in enumerate(flagged):
+            progress(0.999, f"Sharper frame for blurred keyframe {k + 1} of {len(flagged)}")
+            fm = frames_meta[i]
+            try:
+                got = window_best(decoder, max(start, times[i] - KF_WINDOW), min(end, times[i] + KF_WINDOW), rate)
+            except RuntimeError as e:
+                log(f"Could not look near {times[i]:.1f} s: {e}")
+                continue
+            # frames between keyframes are compressed harder, so only a clear gain is worth it
+            if got is None or got[0] < sharp[i] * KF_MIN_GAIN:
+                continue
+            s, frame, t = got
+            ratio = fm.get("lens_ratio_bgr")   # keep the smoothed lens match of the keyframe
+            fm.update(time=round(t, 3), sharpness=round(s, 1), keyframe=round(times[i], 3))
+            write(fm["index"], frame, brightness(fm, t, ratio))
+            swapped += 1
+        log(f"Frames: replaced {swapped} of them with a sharper frame nearby." if swapped else
+            "Frames: no clearly sharper frame near them; the keyframes stay.")
+        return swapped
 
     decoded = [0]
     try:
@@ -482,6 +596,8 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             count = run(decoder)
         for p in pending:
             p.result()
+        if kf_mode:
+            replace_blurred(decoder)
     finally:
         pool.shutdown(wait=True)
 

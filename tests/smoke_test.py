@@ -114,6 +114,28 @@ sharp["f00012"] = 35.0
 check("pose check: blurred frame found", list(blurred(sorted(sharp), sharp)) == ["f00012"])
 check("pose check: bent model found", list(np.flatnonzero(leaning > 2.0)) == list(range(22, 30)),
       str(np.round(leaning, 1)))
+sharp["f00012"] = 65.0   # not blurred enough to remove, but enough for a keyframe to get a second look
+check("frames: keyframe for a second look", list(blurred(sorted(sharp), sharp, 0.7)) == ["f00012"]
+      and not blurred(sorted(sharp), sharp))
+
+# frame sharpness: a 4 px motion blur must clearly lower the score; the masked part must not count
+import types  # noqa: E402
+
+import cv2  # noqa: E402
+from osv2splat.extract import Sharpness  # noqa: E402
+
+rng = np.random.default_rng(3)
+tex = cv2.GaussianBlur(rng.integers(0, 255, (480, 640, 3), dtype=np.uint8), (0, 0), 1.0)
+smeared = cv2.filter2D(tex, -1, np.full((1, 4), 0.25, np.float32))
+vinfo = types.SimpleNamespace(kind="video", lenses=[types.SimpleNamespace(width=640, height=480)])
+score = Sharpness(vinfo)
+check("frames: 4 px blur lowers the sharpness score below 70 %", score(smeared) < 0.7 * score(tex),
+      f"{score(smeared) / score(tex):.0%}")
+mask = np.full((1024, 2048), 255, np.uint8)
+mask[:, :1024] = 0            # the letterboxed preview's left half is masked
+half = tex.copy()
+half[:, :320] = smeared[:, :320]
+check("frames: masked part does not count", abs(Sharpness(vinfo, mask)(half) / Sharpness(vinfo, mask)(tex) - 1) < 0.05)
 
 # 5. motion data from other cameras, built from their published formats
 import struct  # noqa: E402

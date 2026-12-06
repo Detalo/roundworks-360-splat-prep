@@ -284,8 +284,8 @@ def frame_sharpness(project: Path, keys):
     return {k: float(np.median(v)) for k, v in out.items()}
 
 
-def blurred(keys, sharp):
-    """- {frame key: share of the sharpness around it} for frames under BLURRY; walking speed and
+def blurred(keys, sharp, below=BLURRY):
+    """- {frame key: share of the sharpness around it} for frames under `below`; walking speed and
       light change slowly, so a frame is compared with the five on either side"""
     vals = [sharp.get(k) for k in keys]
     out = {}
@@ -293,7 +293,7 @@ def blurred(keys, sharp):
         near = [x for x in vals[max(0, i - 5):i] + vals[i + 1:i + 6] if x]
         if v is not None and len(near) >= 4:
             share = v / max(float(np.median(near)), 1e-9)
-            if share < BLURRY:
+            if share < below:
                 out[keys[i]] = share
     return out
 
