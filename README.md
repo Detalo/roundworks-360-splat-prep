@@ -91,6 +91,26 @@ A project folder with the images (`images/`), the masks (`masks/`) and the COLMA
 
 ![Four undistorted views from one frame (up, front, right, down); the masked area, where the person filming would be, is shown in dark red](docs/images/views.jpg)
 
+## Osmo 360 recordings and ordinary videos
+
+Ordinary videos from a phone or action cam work too, but much of what Roundworks does comes from what the Osmo 360 stores in its `.OSV` files. These only work with them:
+
+| | `.OSV` (Osmo 360) | Ordinary video |
+|---|---|---|
+| Lens | factory calibration of both lenses, ten undistorted views per frame | one view per frame; COLMAP estimates the lens |
+| Camera rig in COLMAP | yes | no |
+| Lenses (both, front, back) and view layout | yes | – |
+| Mask below the horizon, **Auto mask** | yes | paint the mask by hand |
+| Exposure evened out, back lens matched to front | yes, from ISO and shutter in the file | – |
+| Colour profile read from the file | yes | – (normal colours are chosen) |
+| Recording details (ⓘ: ISO, shutter, white balance) | yes | – |
+| Frames taken while standing still left out | yes, from the accelerometer | – |
+| Frame source *By movement* | yes | only with the camera's motion data (GoPro, phones with Google's format; not tested) |
+| Pose check against the camera's own orientation | yes | only with motion data (not tested) |
+| Bent model found, model levelled by gravity | yes | – |
+
+Everything else works for both: keyframe decoding, the pose check of the camera path and the points, all matching options including the loop search, time estimates, the queue, the 3D view, timings and quality.
+
 ## Limitations
 
 - **Cameras:** DJI Osmo 360 `.OSV` files. Other 360° cameras (Insta360 `.insv`, GoPro Max) are not supported; ordinary single-lens videos work, but COLMAP has to estimate their lens, which is less exact.
