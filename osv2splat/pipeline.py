@@ -161,7 +161,7 @@ class Job:
         if key == "train":
             trainer = self.opts.get("trainer", "brush")
             proc = trainers.launch(trainer, self.project, int(self.opts.get("steps", 30000)), self.log,
-                                   int(self.opts.get("max_res") or 0))
+                                   int(self.opts.get("max_res") or 0), bool(self.opts.get("measure_quality")))
             self.progress_for("train")(1.0, f"{trainer} started (PID {proc.pid}). Training continues there.")
             return {"trainer": trainer, "pid": proc.pid}
         raise ValueError(key)
@@ -220,6 +220,8 @@ def check_options(opts, duration=None, video_fps=None):
             raise ValueError(f"{k}: unknown choice {o[k]!r}.")
     if not isinstance(o.get("pose_check", True), bool):
         raise ValueError("pose_check: must be true or false.")
+    if not isinstance(o.get("measure_quality", False), bool):
+        raise ValueError("measure_quality: must be true or false.")
     stages = o.get("stages", [])
     if not isinstance(stages, list) or not set(stages) <= {k for k, _ in STAGES}:
         raise ValueError("Unknown stage.")

@@ -2,6 +2,20 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.3.0-beta.3 – pre-release
+
+Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.2.
+
+- **Auto mask.** Next to *Mask below*: finds what moves with the camera (you, the selfie stick)
+  because it stays put in the picture while the surroundings pass by, and adds it to the mask.
+  Check it by scrubbing and paint or erase where it is off. Needs a recording where you walk.
+- **Quality after training.** *Training → Measure quality* has Brush hold back every 8th image and
+  render the splat from those cameras at the end; **Quality** shows each photo next to its render,
+  the farthest off first, with PSNR. To compare settings on one recording; leave it off for the
+  final splat, which then learns from fewer images.
+- **Disk space.** The estimate under *Run these stages* also says how much the project will take,
+  and warns when the drive is too full.
+
 ## 1.3.0-beta.2 – pre-release
 
 Beta for testing, from the `beta/loop-search` branch. Includes everything from 1.3.0-beta.1.

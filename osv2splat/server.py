@@ -168,7 +168,9 @@ def _clock(sec):
 def estimate_run(body):
     """- time estimate for Frames and COLMAP from the plan's amounts and the run options"""
     from . import timing
-    return timing.estimate(estimate_units(check_options(body.get("options")), body))
+    est = timing.estimate(estimate_units(check_options(body.get("options")), body))
+    est["free"] = timing.disk_free(str(body.get("project") or ""))
+    return est
 
 
 def estimate_units(o, body):
@@ -308,6 +310,8 @@ def project_state(project):
             st["report"] = json.loads(pc.read_text())
         except ValueError:
             pass
+    from .quality import eval_dir
+    st["quality"] = eval_dir(p) is not None
     tj = p / "colmap" / "timings.json"
     if tj.exists():
         try:
@@ -435,6 +439,12 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/frame":
                 data = preview_jpeg(q["path"], float(q.get("t", 0)), q.get("lut"))
                 return self._send(200, data, "image/jpeg")
+            if u.path == "/api/quality/img":
+                from . import quality
+                proj = Path(q.get("project", "")).expanduser()
+                if not (proj / "colmap" / "views.json").exists():
+                    return self._send(404, {"error": "not a Roundworks project"})
+                return self._send(200, quality.thumb(proj, q.get("name", ""), q.get("kind", "")), "image/jpeg")
             if u.path == "/api/thumb":
                 from . import thumbs
                 ts = thumbs.get(get_info(q["path"]), q.get("lut"), start=False)
@@ -550,6 +560,22 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     return self._send(404, {"error": "not found"})
                 return self._send(200, queue_state())
+            if u.path == "/api/quality":
+                from . import quality
+                return self._send(200, quality.report(b["project"]) or {"count": 0})
+            if u.path == "/api/automask":
+                from . import automask
+                info = get_info(b["path"])
+                if info.kind != "osv":
+                    raise ValueError("Auto mask works on 360° recordings (.OSV).")
+                start = max(0.0, float(b.get("start") or 0))
+                end = min(info.duration, float(b.get("end") or info.duration))
+                m, share = automask.suggest(info, start, max(end, start), PREVIEW_W, PREVIEW_H)
+                rgba = np.zeros((PREVIEW_H, PREVIEW_W, 4), np.uint8)
+                rgba[..., 3] = m    # the UI's mask: opaque = ignored
+                ok, buf = cv2.imencode(".png", rgba)
+                return self._send(200, {"mask": "data:image/png;base64," + base64.b64encode(buf.tobytes()).decode(),
+                                        "share": round(share, 4)})
             if u.path == "/api/model3d":
                 return self._send(200, model_3d(b["project"]))
             if u.path == "/api/run":

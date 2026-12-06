@@ -284,7 +284,8 @@ def estimate(u: dict) -> dict:
         lo, hi = SPREAD[s["step"]]
         a, b = out.get(s["stage"], (0.0, 0.0))
         out[s["stage"]] = (a + s["est"] * lo, b + s["est"] * hi)
-    return {"frames": out.get("frames"), "colmap": out.get("colmap"), "learned": all(s["learned"] for s in steps)}
+    return {"frames": out.get("frames"), "colmap": out.get("colmap"), "learned": all(s["learned"] for s in steps),
+            "disk": disk_need(u)}
 
 
 # where each COLMAP step sits in the COLMAP stage's progress bar (see run_colmap)
@@ -335,6 +336,38 @@ def remaining(steps: list[dict], rec: Recorder, progress: dict) -> float | None:
         else:
             left += est
     return left
+
+
+# ---- disk space
+
+# bytes per output image, measured on a 290-image run at 1600 px (Park, both lenses)
+DISK = {"jpeg_per_mp": 0.44e6, "database": 1.0e6, "model": 0.3e6, "splat": 1.6e9}
+
+
+def disk_need(u: dict) -> float:
+    """- bytes a run writes into its project folder (images, COLMAP database and model, trainer output)"""
+    need = 0.0
+    if "extract" in u["stages"]:
+        need += u["images"] * u["out_mp"] * DISK["jpeg_per_mp"]
+    if "colmap" in u["stages"]:
+        need += u["images"] * (DISK["database"] + DISK["model"])
+    if "train" in u["stages"]:
+        need += DISK["splat"]   # Brush saves halfway and at the end, several hundred MB each
+    return need
+
+
+def disk_free(project: str) -> float | None:
+    """- free bytes on the drive the project folder is (or will be) on"""
+    import shutil
+    p = Path(project).expanduser() if project else None
+    while p is not None and not p.exists():
+        p = p.parent if p.parent != p else None
+    if p is None:
+        return None
+    try:
+        return float(shutil.disk_usage(p).free)
+    except OSError:
+        return None
 
 
 # ---- saving and the summary

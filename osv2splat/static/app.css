@@ -355,6 +355,15 @@ input[aria-invalid=true] { border-color: var(--red); background: #f7ebe8; }
 .report-sum { font-weight: 400; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .report .log-head .check { margin-left: auto; }
 .timings .report-sum { margin-right: auto; }
+.quality { height: min(72vh, 680px); }
+.quality .report-sum { margin-right: auto; }
+.quality-body { flex: 1; overflow: auto; padding: 10px 20px 16px; }
+.quality-body > .note { margin-bottom: 12px; max-width: 75ch; }
+.quality-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 16px; }
+.quality-list li { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.quality-list img { width: 100%; height: auto; display: block; background: var(--paper-sunk); }
+.quality-list .q-cap { grid-column: 1 / -1; display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.quality-list .q-cap b { color: var(--ink); }
 .queue { height: min(52vh, 440px); }
 .queue .report-sum { margin-right: auto; }
 .queue-list { list-style: none; margin: 0; padding: 6px 20px 12px; overflow: auto; flex: 1; }

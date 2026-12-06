@@ -208,6 +208,22 @@ from osv2splat import versions  # noqa: E402
 check("versions: newer ones are told apart",
       versions.newer("4.3", "4.2.1") and versions.newer("0.10.0", "0.9.9") and not versions.newer("4.2.1", "4.2.1")
       and not versions.newer("4.2", "4.2.0"))
+import numpy as np  # noqa: E402
+
+from osv2splat import automask, quality  # noqa: E402
+sc = np.zeros((256, 512), np.float32)
+sc[200:204, 200:320] = 1.0          # a steady outline below the horizon (a head)
+sc[:, 128] = 1.0                    # a lens seam, steady all the way up
+m = automask.mask_from(sc)
+check("auto mask: filled below a steady outline, seams left out",
+      m[240, 260] == 1 and m[100, 260] == 0 and m[240, 60] == 0 and m[150, 128] == 0)
+a_img = np.full((8, 8, 3), 100, np.uint8)
+check("quality: PSNR of a picture with itself is the top value, a different one lower",
+      quality.psnr(a_img, a_img, np.ones((8, 8), bool)) == 99.0
+      and 10 < quality.psnr(a_img, a_img + 20, np.ones((8, 8), bool)) < 30)
+check("disk: a run with training needs more space than one without",
+      timing.disk_need({"stages": ["extract", "colmap", "train"], "images": 300, "out_mp": 2.56})
+      > timing.disk_need({"stages": ["extract", "colmap"], "images": 300, "out_mp": 2.56}) > 0)
 check("loop search lies between video pairs and every pair",
       est["sequential"] < est["loop"] <= est["exhaustive"])
 

@@ -163,6 +163,10 @@ For projects made before the check existed:
 ```
 
 
+## Auto mask
+
+**Auto mask** (next to *Mask below*) suggests a mask for what moves with the camera: you, the selfie stick, a mount. Those stay put in the picture while the surroundings pass by. Roundworks takes 32 keyframes spread over the chosen range (or the whole recording when the range is short), and for every pixel measures how well the local pattern of each frame matches the median frame; where it keeps matching, the picture stood still with the camera. Plain areas (sky, dark clothes) say nothing on their own, so below the horizon the mask is filled from the bottom up to the highest steady outline, then widened by about 2°. The suggestion is added to what is painted, so check it by scrubbing and paint or erase where it is off. It needs a walk: when the camera hardly moves, everything stays put and Roundworks says so instead. Your shadow on the ground is not found (its inside changes with the ground).
+
 ## Matching
 
 **COLMAP → Matching** decides which pairs of pictures COLMAP compares to find shared points:
@@ -182,6 +186,12 @@ Command line: `--matcher sequential|loop|exhaustive`.
 **While a run goes**, the run box says when it will be done, e.g. *Running · 1 min · finishes in ~2 min (21:41)*. It starts from the estimate and adapts: a step that ran slower or faster than planned moves the rest of that stage along, matching is worked out again with the keypoints the images really have, and the running step counts its own progress more the further it is. The number counts down smoothly instead of jumping when COLMAP reports in blocks.
 
 **After a run**, **Timings** shows how long each step took, with the amounts it worked on and the computer (operating system, CPU, RAM, GPU, driver). The same text is saved as `timings.txt` in the project folder. It contains no file paths or user names. To help the built-in speeds for other computers: **Copy**, then on GitHub **Issues → New issue → Timing report**. Issues are public.
+
+**Disk space:** the same note says how much the project will take (about 2.4 MB per image at 1600 px: the image, COLMAP's database and model; plus about 1.6 GB when Training is included) and warns in red when the drive holds less.
+
+## Quality
+
+**Training → Measure quality** has Brush hold back every 8th image and, at the end, render the splat from those cameras (`splat/eval_<steps>/`). **Quality** (at the bottom) then shows each held-back photo next to its render, the farthest off first, with PSNR in dB inside the mask: higher is closer; 20 dB and more looks close, under 15 dB clearly off. The number depends a lot on the scene, so compare runs of one recording (Video pairs against the loop search, more frames per second, a different mask), not different recordings. The splat learns from 1 in 8 images fewer, so leave it off for the final splat. Brush only; the command template takes `{eval}` (added at the end when a template has none).
 
 ## Queue
 
