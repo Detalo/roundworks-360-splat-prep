@@ -331,10 +331,19 @@ def read_exposure(info: OsvInfo):
 
 def read_shutter(info: OsvInfo):
     """- shutter time (seconds) per frame of lens 0 (both lenses expose alike); None if not recorded"""
+    return _lens0_series(info, "shutter")
+
+
+def read_white_balance(info: OsvInfo):
+    """- white balance (kelvin) per frame of lens 0 (both lenses alike); None if not recorded"""
+    return _lens0_series(info, "wb")
+
+
+def _lens0_series(info: OsvInfo, key):
     if not info.meta_streams:
         return None
     import numpy as np
-    arr = np.array([_camera_block(p).get("shutter") or np.nan for p in _meta_packets(info, info.meta_streams[0])], float)
+    arr = np.array([_camera_block(p).get(key) or np.nan for p in _meta_packets(info, info.meta_streams[0])], float)
     return arr if np.any(arr > 0) else None
 
 

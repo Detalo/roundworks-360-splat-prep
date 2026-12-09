@@ -118,6 +118,35 @@ class LensMatcher:
 
 
 # ---------------------------------------------------------------- exposure
+# auto white balance: per mired (1e6 / kelvin) the camera's white moves, the same spot's red/green and
+# blue/green move by about 0.017 stops, opposite ways (fitted on 380k pairs of COLMAP observations of
+# a D-Log M walk at 161-197 mired; held-out pairs 6+ mired apart came 5-9 % closer in colour)
+WB_STOPS_PER_MIRED = 0.017
+WB_MAX_MIRED = 40   # fitted range; beyond it the camera may have followed a real change of light
+
+
+class WhiteBalanceLeveler:
+    """Colour gain per frame towards the median white balance of the range; both lenses alike."""
+
+    def __init__(self, kelvin, fps, start, end):
+        self.mired = 1e6 / np.where(kelvin > 0, kelvin, np.nan)
+        self.fps = fps
+        seg = self.mired[int(start * fps):max(int(start * fps) + 1, int(end * fps))]
+        seg = seg[np.isfinite(seg)]
+        self.ref = float(np.median(seg)) if len(seg) else None
+        self.kelvin = (float(1e6 / seg.max()), float(1e6 / seg.min())) if len(seg) else None   # range
+
+    def stops(self, t):
+        """- BGR correction in stops at time t: a frame the camera made warmer gets blue back"""
+        if self.ref is None:
+            return np.zeros(3)
+        m = self.mired[min(len(self.mired) - 1, max(0, int(round(t * self.fps))))]
+        if not np.isfinite(m):
+            return np.zeros(3)
+        d = WB_STOPS_PER_MIRED * float(np.clip(m - self.ref, -WB_MAX_MIRED, WB_MAX_MIRED))
+        return np.array([-d, 0.0, d])
+
+
 class ExposureLeveler:
     """Gain per frame and lens towards the median exposure of the range.
     - exposure = ISO x shutter from the OSV metadata

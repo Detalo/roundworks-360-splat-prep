@@ -651,8 +651,8 @@ async function openPath(path, { quiet = false } = {}) {
   }
 }
 
-// A newly opened recording with constant exposure gets "Even out exposure" switched off;
-// one whose exposure changes gets it switched on. The user can change it afterwards.
+// A newly opened recording with constant exposure and white balance gets "Even out exposure and white
+// balance" switched off; one where either changes gets it switched on. The user can change it afterwards.
 async function checkExposure(path, preset) {
   const note = $("exposure-note");
   note.textContent = "";
@@ -660,13 +660,17 @@ async function checkExposure(path, preset) {
   try { r = await api("/api/exposure", { path }); } catch (_) { return; }
   if (!state.info || state.info.path !== path || !r.data) return;
   if (preset) {
-    $("match-exposure").checked = r.varies;
+    $("match-exposure").checked = r.varies || r.wb_varies;
     saveLocal();
   }
-  note.textContent = r.varies
-    ? `Exposure changes by ${r.range_stops.toFixed(1)} stops in this recording` +
-      (r.range_stops > 2 ? "; the correction evens out up to ±2 stops." : ".")
-    : "Exposure stays the same through this recording, so evening it out is not needed.";
+  const changed = [r.varies && `exposure by ${r.range_stops.toFixed(1)} stops`,
+    r.wb_varies && `white balance between ${nf.format(r.wb_min)} and ${nf.format(r.wb_max)} K`].filter(Boolean);
+  // the correction leaves a part: on COLMAP points 7.1 levels apart instead of 4.3 with locked exposure
+  note.textContent = changed.length
+    ? `The camera changed ${changed.join(" and ")} in this recording` +
+      (r.range_stops > 2 ? "; the exposure correction evens out up to ±2 stops." : ".") +
+      " Evening out takes away much of it, not all: for the most even colours, lock ISO, shutter and white balance in the camera's PRO mode."
+    : "Exposure and white balance stay the same through this recording, so evening them out is not needed.";
 }
 
 /* ---------------------------------------------------------------- notes & strip */
@@ -1936,8 +1940,8 @@ function renderDetails(d) {
     const advice = document.createElement("p");
     advice.className = "advice";
     advice.textContent = auto
-      ? `Exposure was automatic. The tool evens this out (Frames → Even out exposure), but splats come out cleaner when ISO and shutter are locked in the camera's manual (PRO) mode${c.wb && !c.wb.fixed ? ", with a fixed white balance" : ""}.`
-      : (c.wb && !c.wb.fixed ? "Exposure was locked. White balance was automatic; locking it as well keeps colours the same in every frame." : "ISO, shutter and white balance were all locked: ideal for splats.");
+      ? `Exposure was automatic. The tool evens this out (Frames → Even out exposure and white balance), but splats come out cleaner when ISO and shutter are locked in the camera's manual (PRO) mode${c.wb && !c.wb.fixed ? ", with a fixed white balance" : ""}.`
+      : (c.wb && !c.wb.fixed ? "Exposure was locked. White balance was automatic; the tool evens out part of its colour shift, but locking it keeps colours the same in every frame." : "ISO, shutter and white balance were all locked: ideal for splats.");
     sec.append(advice);
     el.append(sec);
   } else {
@@ -2001,10 +2005,11 @@ const HELP = [
     "<b>Every frame:</b> decodes the whole video. Any frame rate, with the sharpest of several candidates kept.",
     "<b>By movement:</b> uses the motion data the camera records (Osmo 360). While walking, <b>Per second</b> frames per second; while standing none; while turning one per 30° (an ordinary camera: 15°), also between keyframes. For very fast turns. Decodes the whole video, so it is slower, and the frames between keyframes are a little softer.",
     "<b>Auto:</b> keyframes up to one per second, every frame above that. With the camera's motion data (Osmo 360), keyframes taken while you stood still are left out: the same spot adds nothing, and it saves COLMAP time. Where the camera turns more than 30° between two keyframes, frames are added in between, so the views still overlap."]],
-  ["#match-exposure", "Even out exposure over time", [
-    "Auto exposure changes the shutter a lot during a walk, so the same wall looks brighter or darker depending on where the camera pointed.",
-    "The file records ISO and shutter for every frame. Each frame is brought to the median exposure of the chosen range, at most ±2 stops. The preview stays uncorrected.",
-    "When you open a recording, this is switched on if its exposure changes and off if it stays the same. You can change it afterwards."]],
+  ["#match-exposure", "Even out exposure and white balance over time", [
+    "Auto exposure changes the shutter a lot during a walk, so the same wall looks brighter or darker depending on where the camera pointed. Auto white balance shifts its colour the same way.",
+    "The file records ISO, shutter and white balance for every frame. Each frame is brought to the median exposure of the chosen range, at most ±2 stops, and its colour shift from the white balance is taken out. The preview stays uncorrected.",
+    "This takes away much of the difference, not all of it: locking exposure and white balance in the camera gives the most even colours.",
+    "When you open a recording, this is switched on if its exposure or white balance changes and off if both stay the same. You can change it afterwards."]],
   ["#match-lenses", "Match back lens to front lens", [
     "The two lenses differ by a few percent in brightness, even with identical exposure; which one is brighter varies between recordings.",
     "The difference is measured per frame in the narrow strip both lenses see and corrected, so the splat shows no brightness seam. Frames with something close to the camera in that strip are left out of the measurement: each lens sees it in a different place."]],

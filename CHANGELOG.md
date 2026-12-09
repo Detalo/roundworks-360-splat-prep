@@ -2,6 +2,27 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.5.0-beta.1 – pre-release
+
+Beta for testing, from the `beta/white-balance` branch.
+
+- **White balance is evened out too.** The Osmo 360 records the white balance it chose for every
+  frame, and with auto white balance it moves during a walk (5084–6236 K in a test file), shifting
+  the colour of the same spot with it. **Frames → Even out exposure and white balance over time**
+  now takes that shift out as well: red and blue are each moved by 0.017 stops per mired against
+  green, towards the median white balance of the range (at most 40 mired). The strength was fitted
+  on 380,000 pairs of observations of the same COLMAP points in a D-Log M walk. With DJI's LUT it
+  is done before the LUT, with the exposure. On another stretch of the same walk, points seen at
+  10 mired or more apart differed in colour 6–10 % less between frames (red/green 5.5 → 4.9 levels,
+  blue/green 5.2 → 4.9); points seen at the same white balance stayed as they were. A modest gain:
+  most of the colour difference between such frames has other causes. Recordings with a fixed
+  white balance are not touched, and the switch now also turns on by itself when only the white
+  balance changes. Checked on D-Log M; normal colours get the same correction, not yet checked on
+  a recording.
+- **Lock exposure and white balance.** The note under the switch now says how much exposure and
+  white balance changed in the recording, and that evening them out takes away much of it, not
+  all: locking ISO, shutter and white balance in the camera's PRO mode gives the most even colours.
+
 ## 1.4.0 – 2026-12-09
 
 **Colours**

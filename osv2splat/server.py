@@ -118,21 +118,24 @@ def decode_mask(data_url):
 
 
 def exposure_summary(path):
-    """- does ISO x shutter change during the recording? sets the default of the switch"""
+    """- do ISO x shutter and white balance change during the recording? sets the default of the switch"""
     path = str(Path(path).expanduser())
     key = ("exposure", path)
     with _cache_lock:
         if key in _details_cache:
             return _details_cache[key]
-    from .osv import read_exposure
-    expo = read_exposure(get_info(path))
-    if expo is None:
-        out = {"data": False}
-    else:
+    from .osv import read_exposure, read_white_balance
+    info = get_info(path)
+    expo, kelvin = read_exposure(info), read_white_balance(info)
+    out = {"data": expo is not None or kelvin is not None, "range_stops": 0.0, "varies": False, "wb_varies": False}
+    # shortcut: whole recording, not the chosen start/end; fine for a default the user can change
+    if expo is not None:
         front = expo[:, 0][expo[:, 0] > 0]
-        stops = float(np.log2(front.max() / front.min())) if front.size else 0.0
-        # shortcut: whole recording, not the chosen start/end; fine for a default the user can change
-        out = {"data": True, "range_stops": round(stops, 2), "varies": stops >= 0.1}
+        out["range_stops"] = round(float(np.log2(front.max() / front.min())) if front.size else 0.0, 2)
+        out["varies"] = out["range_stops"] >= 0.1
+    if kelvin is not None:
+        k = kelvin[kelvin > 0]
+        out.update(wb_min=int(k.min()), wb_max=int(k.max()), wb_varies=bool(1e6 / k.min() - 1e6 / k.max() >= 2))
     with _cache_lock:
         _details_cache[key] = out
     return out

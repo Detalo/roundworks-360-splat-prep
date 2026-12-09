@@ -174,9 +174,17 @@ half = tex.copy()
 half[:, :320] = smeared[:, :320]
 check("frames: masked part does not count", abs(Sharpness(vinfo, mask)(half) / Sharpness(vinfo, mask)(tex) - 1) < 0.05)
 from osv2splat.extract import _levels, level_commands  # noqa: E402
-cmds = level_commands(0, [0.0, 1.0, 2.0, 3.0], [0.1, 0.1, -0.05, -0.05])
-check("exposure before the LUT: a command only where the offset changes, halfway between frames",
-      len(cmds) == 1 and cmds[0].startswith("1.5000 ") and "gomin 0.000000" in cmds[0], cmds)
+cmds = level_commands(0, [0.0, 1.0, 2.0, 3.0], [(0.1,) * 3, (0.1,) * 3, (-0.05, 0.1, 0.1), (-0.05, 0.1, 0.1)])
+check("exposure before the LUT: a command only where an offset changes, halfway between frames, per channel",
+      len(cmds) == 1 and cmds[0].startswith("1.5000 ") and "romin 0.000000" in cmds[0] and "gomin 0.100000" in cmds[0], cmds)
+from osv2splat.tone import WB_STOPS_PER_MIRED, WhiteBalanceLeveler  # noqa: E402
+wbl = WhiteBalanceLeveler(np.array([5000.0, 5000.0, 6250.0, 0.0, 2000.0]), 1.0, 0, 5)   # median 200 mired
+c1, c3, c4 = wbl.stops(2), wbl.stops(3), wbl.stops(4)
+check("white balance: a frame the camera made warmer (higher K) gets blue back and red down; green kept",
+      np.allclose(c1, [40 * WB_STOPS_PER_MIRED, 0, -40 * WB_STOPS_PER_MIRED]) and not wbl.stops(0).any(), f"{c1}")
+check("white balance: no value no change, far-off values limited to the fitted range",
+      not c3.any() and np.allclose(c4, [-40 * WB_STOPS_PER_MIRED, 0, 40 * WB_STOPS_PER_MIRED])
+      and WhiteBalanceLeveler(np.array([5000.0, np.nan]), 1.0, 1, 2).kelvin is None, f"{c3} {c4}")
 # colorlevels takes a negative input black point as "find it in the frame"
 check("exposure before the LUT: levels stay within 0..1",
       all(0 <= v <= 1 for o in (0.155, -0.155, 0.0) for v in _levels(o)))
