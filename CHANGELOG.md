@@ -2,6 +2,56 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.4.0 – 2026-12-09
+
+**Colours**
+- **Colours stay precise until the end.** FFmpeg turned the 10-bit video into 8 bit right after
+  decoding, so DJI's LUT (and your own) worked on rounded D-Log M values. Full-size frames now stay
+  16-bit until the LUT and the conversion to RGB are done. On an 8K D-Log M keyframe the colours were
+  off by 1.0 level on average and by up to 60 at colour edges; now by at most 1. Normal colours gain
+  too (0.6 → 0.3 on average). The previews keep the fast way. Frames take a little longer:
+  27 → 29 s for 32 frames of 8K D-Log M with NVDEC on a Quadro P1000.
+- **Images keep the full colour resolution.** The JPEGs now store colour for every pixel (4:4:4)
+  instead of one colour per 2 × 2 pixels. Colour edges stay crisp; the files get 12–18 % larger,
+  which the disk space estimate counts.
+
+**Exposure and lenses**
+- **Exposure is evened out before the LUT.** With DJI's LUT or your own, the exposure correction
+  works on the D-Log M values, before the conversion, instead of on the finished colours. The
+  finished colours follow the LUT's tone curve, not the plain gamma the correction assumed, so it
+  took out only about a third of the change. Measured on COLMAP points of a recording whose
+  exposure moved by 2.6 stops: a point seen in frames 0.6 stops or more apart differed in colour by
+  11.2 levels without correction, 8.6 with the old one and 7.1 now (4.3 is the floor, between frames
+  of the same exposure). Frames take no longer. Normal colours and flat D-Log M stay as they were.
+- **Steadier lens matching.** The back lens is compared with the front pixel by pixel in the strip
+  both lenses see, instead of comparing the two strips' medians, and frames where the two views of
+  the strip do not line up are left out: something close to the camera sits in a different place
+  for each lens. Such frames gave ratios of 1.8 to 2.4 and pulled the correction of a table-top
+  recording to the 25 % limit; it now corrects 5–7 % there, and the value moves half as much from
+  frame to frame. On a recording with fixed exposure, the back lens 5.7 % brighter than the front
+  on 614 COLMAP points both lenses saw, the remaining difference after matching stays within ±1 %.
+- **Lens matching from the first frame.** When the first frame's strip cannot be measured, nine
+  small keyframes spread over the range give the start value (about 4 s, only then). Those frames
+  used to get the 25 % limit.
+- The log said "darker" when the back lens came out brighter, and the other way round. The help
+  text no longer says the back lens is always the darker one: which lens is brighter varies
+  between recordings.
+
+**Frames**
+- **Keyframes blurred by turning are swapped.** With the camera's motion data and shutter time
+  (Osmo 360), the blur each keyframe gets from the camera turning is worked out: turn rate × shutter
+  × focal length, in pixels of the views. A keyframe blurred by more than 1.5 px is swapped for the
+  calmest frame within ±0.25 s, if that one blurs a third less and its sharpness score is at least
+  15 % higher. Only that one frame is decoded. Until now a keyframe was only swapped when it was
+  clearly less sharp than the keyframes around it, which misses blur that lasts a few seconds.
+  Measured on every frame of three recordings: once the blur differs by a pixel or more, the motion
+  data orders frames by sharpness well (Spearman −0.77); below that, compression decides. On a
+  daylight walk (shutter 1/250 to 1/5000 s) the old rule found none of the 5 keyframes over 1.5 px;
+  3 are now swapped (blur 1.8–3.2 px → 0.2–0.6 px). At 1/640 s and faster nothing changes. The same
+  walk at 1/100 s, as indoors or in the evening, would put 80 % of the keyframes over 1.5 px, with
+  a frame at 0.9 px (median) within a quarter of a second. Each frame's predicted blur is kept in
+  `colmap/views.json` as `blur_px`.
+
 ## 1.3.0 – 2026-12-07
 
 **Matching**

@@ -329,6 +329,15 @@ def read_exposure(info: OsvInfo):
     return arr
 
 
+def read_shutter(info: OsvInfo):
+    """- shutter time (seconds) per frame of lens 0 (both lenses expose alike); None if not recorded"""
+    if not info.meta_streams:
+        return None
+    import numpy as np
+    arr = np.array([_camera_block(p).get("shutter") or np.nan for p in _meta_packets(info, info.meta_streams[0])], float)
+    return arr if np.any(arr > 0) else None
+
+
 def _camera_block(pkt: bytes) -> dict:
     """- ISO, shutter (s), white balance (K) and IMU sample count of one djmd packet
     - camera block: field 3.2; ISO 3.2.3 (float), shutter 3.2.4 (numerator/denominator)"""

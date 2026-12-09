@@ -1997,7 +1997,7 @@ const HELP = [
     "Where in the video to stop, as <b>m:ss</b> or seconds. Empty means the end of the recording.",
     "<b>Set end here</b> under the preview fills it in."]],
   ["#frame-source", "Frame source", [
-    "<b>Keyframes only:</b> the camera stores one complete picture per second. Decoding only those is about 4× faster, but allows at most one frame per second. A keyframe clearly more blurred than the ones around it is swapped for the sharpest frame near it.",
+    "<b>Keyframes only:</b> the camera stores one complete picture per second. Decoding only those is about 4× faster, but allows at most one frame per second. A keyframe clearly more blurred than the ones around it is swapped for the sharpest frame near it. With the camera's motion data (Osmo 360), so is a keyframe the camera's turning blurs by more than 1.5 px: it is swapped for the calmest frame within a quarter of a second, if that one is clearly sharper.",
     "<b>Every frame:</b> decodes the whole video. Any frame rate, with the sharpest of several candidates kept.",
     "<b>By movement:</b> uses the motion data the camera records (Osmo 360). While walking, <b>Per second</b> frames per second; while standing none; while turning one per 30° (an ordinary camera: 15°), also between keyframes. For very fast turns. Decodes the whole video, so it is slower, and the frames between keyframes are a little softer.",
     "<b>Auto:</b> keyframes up to one per second, every frame above that. With the camera's motion data (Osmo 360), keyframes taken while you stood still are left out: the same spot adds nothing, and it saves COLMAP time. Where the camera turns more than 30° between two keyframes, frames are added in between, so the views still overlap."]],
@@ -2006,8 +2006,8 @@ const HELP = [
     "The file records ISO and shutter for every frame. Each frame is brought to the median exposure of the chosen range, at most ±2 stops. The preview stays uncorrected.",
     "When you open a recording, this is switched on if its exposure changes and off if it stays the same. You can change it afterwards."]],
   ["#match-lenses", "Match back lens to front lens", [
-    "The back lens comes out a few percent darker than the front, even with identical exposure.",
-    "The difference is measured per frame in the narrow strip both lenses see and corrected, so the splat shows no brightness seam."]],
+    "The two lenses differ by a few percent in brightness, even with identical exposure; which one is brighter varies between recordings.",
+    "The difference is measured per frame in the narrow strip both lenses see and corrected, so the splat shows no brightness seam. Frames with something close to the camera in that strip are left out of the measurement: each lens sees it in a different place."]],
   ["#colour", "Colour profile of the recording", [
     "Tell the tool how the video was filmed, so colours and the brightness correction come out right.",
     "<b>D-Log M → Rec.709:</b> applies DJI's official LUT (downloaded once from DJI). <b>Normal colours:</b> no conversion; the recommended way to film for splats. <b>D-Log M, keep flat:</b> to grade later yourself. <b>Own .cube LUT:</b> any other LUT."]],

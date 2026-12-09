@@ -29,6 +29,9 @@ def lin_to_dlog(x):
     return np.where(x <= 0.0078, 6.025 * x + 0.0929, np.log10(safe) * 0.256663 + 0.584555)
 
 
+DLOG_STOP = 0.256663 * np.log10(2)   # D-Log code values per stop on the log part (0.0773)
+
+
 def curves(lut_applied: bool):
     """- (to linear, from linear) for flat D-Log M or finished colours"""
     if lut_applied:
@@ -77,20 +80,38 @@ class LensMatcher:
         self.map_b = (maps[1][0][ys, xs][None], maps[1][1][ys, xs][None])
         self.size = (lenses[0].width * 2, lenses[0].height)
         self.last = np.ones(3)
+        self.start = None   # optional callable: a start value, asked once if the first frame says nothing
 
-    def update(self, frame_bgr):
-        """- feed one full-size frame; returns the smoothed back/front ratio per channel (BGR)"""
-        if not self.ok:
-            return self.last
+    def measure(self, frame_bgr):
+        """- back/front ratio per channel (BGR) of one frame, or None if its strip says nothing"""
         small = cv2.resize(frame_bgr, self.size, interpolation=cv2.INTER_AREA)
         a = cv2.remap(small, *self.map_a, cv2.INTER_LINEAR).reshape(-1, 3).astype(np.float64)
         b = cv2.remap(small, *self.map_b, cv2.INTER_LINEAR).reshape(-1, 3).astype(np.float64)
         keep = (a.max(1) < 245) & (b.max(1) < 245) & (a.min(1) > 10) & (b.min(1) > 10)
         if keep.sum() > 100:
             la, lb = self.to_lin(a[keep] / 255.0), self.to_lin(b[keep] / 255.0)
-            ma, mb = np.median(la, 0), np.median(lb, 0)
-            if np.all(ma > 1e-4):
-                self.window.append(np.clip(mb / ma, *self.limit))
+            ok = np.all(la > 1e-4, 1) & np.all(lb > 1e-4, 1)
+            la, lb = la[ok], lb[ok]
+            # a near object in the strip sits in a different place for each lens (parallax): then the
+            # two views do not line up and say nothing about the lenses (correlation 0.1-0.35, ratios
+            # of 1.8-2.4); views that line up stay at 0.6-0.9
+            if len(la) > 100 and np.corrcoef(np.log(la[:, 1]), np.log(lb[:, 1]))[0, 1] >= 0.5:
+                # pixel by pixel, as each pixel is the same direction in both lenses: half the scatter
+                # between frames of the ratio of the two medians
+                return np.clip(np.median(lb / la, 0), *self.limit)
+        return None
+
+    def update(self, frame_bgr):
+        """- feed one full-size frame; returns the smoothed back/front ratio per channel (BGR)"""
+        if not self.ok:
+            return self.last
+        r = self.measure(frame_bgr)
+        if r is not None:
+            self.window.append(r)
+        elif not self.window and self.start is not None:
+            first, self.start = self.start(), None
+            if first is not None:
+                self.last = first
         if self.window:
             self.last = np.median(np.array(self.window), 0)
         return self.last

@@ -354,8 +354,9 @@ def remaining(steps: list[dict], rec: Recorder, progress: dict) -> float | None:
 
 # ---- disk space
 
-# bytes per output image, measured on a 290-image run at 1600 px (Park, both lenses)
-DISK = {"jpeg_per_mp": 0.44e6, "database": 1.8e6, "model": 0.3e6, "splat": 1.6e9}   # database: with the kept features copy
+# bytes per output image, measured on a 290-image run at 1600 px (Park, both lenses);
+# JPEGs +18 % since 1.4.0 (full colour resolution, 4:4:4; 320 D-Log M images); database: with the kept features copy
+DISK = {"jpeg_per_mp": 0.52e6, "database": 1.8e6, "model": 0.3e6, "splat": 1.6e9}
 
 
 def disk_need(u: dict) -> float:

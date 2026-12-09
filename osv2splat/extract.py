@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -40,9 +41,33 @@ def _ff_escape(path: str) -> str:
     return p.replace(":", "\\:").replace("'", "\\'")
 
 
-def ffmpeg_cmd(info, start, end, rate, lut=None, decoder="cpu", scale=None, frames=None, keyframes=False):
+def _levels(offset):
+    """- colorlevels input/output points that add offset to every value; all within 0..1, because a
+      negative input black point means "find it in the frame" to colorlevels"""
+    return (0.0, 1 - offset, offset, 1.0) if offset >= 0 else (-offset, 1.0, 0.0, 1 + offset)
+
+
+def _level_pairs(offset):
+    return [(f"{c}{k}", f"{v:.6f}") for c in "rgb" for k, v in zip(("imin", "imax", "omin", "omax"), _levels(offset))]
+
+
+def level_commands(lens, graph_times, offsets):
+    """- sendcmd lines for one lens: each frame's offset, from halfway after the frame before
+      (the first frame's offset is set on the filter itself; unchanged offsets are left out)"""
+    out, last = [], offsets[0] if offsets else 0.0
+    for i in range(1, len(offsets)):
+        if abs(offsets[i] - last) < 5e-4:
+            continue
+        at = (graph_times[i - 1] + graph_times[i]) / 2
+        out.append(f"{at:.4f} " + ", ".join(f"colorlevels@l{lens} {k} {v}" for k, v in _level_pairs(offsets[i])) + ";")
+        last = offsets[i]
+    return out
+
+
+def ffmpeg_cmd(info, start, end, rate, lut=None, decoder="cpu", scale=None, frames=None, keyframes=False, levels=None):
     """- ffmpeg command that pipes raw BGR frames: both lenses side by side, or the plain video
-    - decoder: key of gpu.DECODERS; scale: output size (previews); keyframes: decode only those"""
+    - decoder: key of gpu.DECODERS; scale: output size (previews); keyframes: decode only those
+    - levels: per lens (offset, sendcmd file or None): added to the code values before the LUT"""
     from .gpu import DECODERS, lens_chain
     fps = f"fps={rate:.6f}," if rate else ""
     if info.kind == "video":
@@ -54,9 +79,18 @@ def ffmpeg_cmd(info, start, end, rate, lut=None, decoder="cpu", scale=None, fram
         # scaled grabs (previews): scale each lens first, so hstack and the LUT work on the small image
         # (thumbs of 132 s 8K with DJI's LUT: 37 s -> 6.5 s; differences of a few levels, previews only)
         per_lens = f",scale={scale[0] // 2}:{scale[1]}" if scale else ""
-        chain = (f"{lens_chain(decoder, l0.stream, fps, info.bit_depth)}{per_lens}[a];"
-                 f"{lens_chain(decoder, l1.stream, fps, info.bit_depth)}{per_lens}[b];"
+        lv = ["", ""]
+        for i, (offset, cmds) in enumerate(levels or []):
+            lv[i] = (",format=gbrp16le" + (f",sendcmd=f='{_ff_escape(cmds)}'" if cmds else "")
+                     + f",colorlevels@l{i}=" + ":".join(f"{k}={v}" for k, v in _level_pairs(offset)))
+        chain = (f"{lens_chain(decoder, l0.stream, fps, info.bit_depth)}{lv[0]}{per_lens}[a];"
+                 f"{lens_chain(decoder, l1.stream, fps, info.bit_depth)}{lv[1]}{per_lens}[b];"
                  "[a][b]hstack=inputs=2")
+    if not scale:
+        # full-size frames: 16-bit RGB until the end. Otherwise format=bgr24 makes ffmpeg turn the
+        # 10-bit video into 8 bit right after decoding, and the LUT works on rounded log values
+        # (D-Log M + DJI LUT on 8K: off by 1.0 level on average and up to 60; 16-bit: at most 1)
+        chain += ",format=gbrp16le"
     if lut:
         chain += f",lut3d=file='{_ff_escape(lut)}'"
     chain += ",format=bgr24"
@@ -90,13 +124,14 @@ def frame_size(info, scale=None):
     return (L.width, L.height) if info.kind == "video" else (L.width * 2, L.height)
 
 
-def grab_frame(info, t, lut=None, scale=None):
-    """- one BGR frame at time t; falls back to the CPU decoder"""
+def grab_frame(info, t, lut=None, scale=None, levels=None, keyframe=False):
+    """- one BGR frame at time t; falls back to the CPU decoder; levels: as in ffmpeg_cmd
+    - keyframe: the first keyframe from t on instead, decoding only that (9 grabs of 8K: 10 s -> 4 s)"""
     from .gpu import pick_decoder
     w, h = frame_size(info, scale)
     best = pick_decoder(info)
     for dec in dict.fromkeys([best, "cpu"]):
-        cmd = ffmpeg_cmd(info, t, None, None, lut, decoder=dec, scale=scale, frames=1)
+        cmd = ffmpeg_cmd(info, t, None, None, lut, decoder=dec, scale=scale, frames=1, levels=levels, keyframes=keyframe)
         res = subprocess.run(cmd, capture_output=True)
         if res.returncode == 0 and len(res.stdout) >= w * h * 3:
             return np.frombuffer(res.stdout[: w * h * 3], np.uint8).reshape(h, w, 3).copy()
@@ -110,6 +145,11 @@ KF_REPLACE_BELOW = 0.7  # a keyframe less sharp than this share of the keyframes
 KF_MIN_GAIN = 1.15      # ... and is replaced only by a frame at least this much sharper
 KF_WINDOW = 0.25        # seconds on either side of it that are searched
 KF_WINDOW_FPS = 30      # frames per second decoded there
+# a keyframe the camera's turning blurs by more than this (pixels in the views, from the motion data
+# and the shutter) is swapped for the calmest frame within KF_WINDOW s, if that one blurs a third less;
+# the motion data orders frames by sharpness well once the blur differs by a pixel or more
+# (Spearman -0.77), below that compression decides (-0.05)
+KF_TURN_BLUR = 1.5
 TURN_WINDOW = 0.15      # a frame added in a turn: the sharpest within this many seconds of the moment
 
 
@@ -410,7 +450,32 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             leveler = ExposureLeveler(expo, info.fps, start, end, float(opts.get("max_stops", 2.0)))
             lo, hi = leveler.spread(start, end)
             log(f"Exposure varies from {lo:+.1f} to {hi:+.1f} stops around the median in this range; "
-                f"evening out, at most ±{leveler.max:.1f} stops.")
+                f"evening out, at most ±{leveler.max:.1f} stops"
+                + (", in D-Log M before the LUT." if lut_path and info.colour_profile != "normal" else "."))
+    # with a LUT the exposure is evened out on the D-Log M values before it, as an offset in ffmpeg:
+    # on COLMAP points seen at 0.6+ stops apart the colours then differed by 7.1 levels, after the
+    # LUT (gamma 2.4) by 8.8, uncorrected by 11.0 (noise floor 4.3)
+    pre_lut = (leveler is not None and lut_path is not None and info.colour_profile != "normal"
+               and info.kind != "video")   # ffmpeg_cmd adds the levels to the two lenses only
+    from .tone import DLOG_STOP
+    tmp = []   # temp folder for the sendcmd files, made when the first one is written
+
+    def lens_levels(graph_times, origin):
+        """- per lens (first offset, sendcmd file) for frames at these filter-graph times, or None"""
+        if not pre_lut:
+            return None
+        out = []
+        for li in range(2):
+            offs = [DLOG_STOP * float(leveler.stops(origin + t)[li]) for t in graph_times]
+            lines = level_commands(li, graph_times, offs)
+            f = None
+            if lines:
+                if not tmp:
+                    tmp.append(Path(tempfile.mkdtemp(prefix="roundworks-")))
+                f = tmp[0] / f"levels{li}.txt"
+                f.write_text("\n".join(lines) + "\n")
+            out.append((offs[0] if offs else 0.0, str(f) if f else None))
+        return out
     video = info.kind == "video"
     lenses = (0,) if video else g.lens_indices(opts.get("lenses"))
     if video:
@@ -423,6 +488,28 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
     if matcher is not None and not matcher.ok:
         log("Lens matching off: the mask covers the strip both lenses see.")
         matcher = None
+
+    def lens_start():
+        """- lens match for frames before the first one whose strip can be measured: the median of
+          small frames spread over the range (otherwise they stay uncorrected)"""
+        found = []
+        for t in np.linspace(start, end, 11)[1:-1]:
+            if cancel.is_set():
+                raise Cancelled()
+            try:
+                r = matcher.measure(grab_frame(info, t, lut_path, scale=matcher.size, levels=lens_levels([0.0], t),
+                                                keyframe=True))
+            except RuntimeError:
+                continue
+            if r is not None:
+                found.append(r)
+        log(f"Lens matching: the first frame's overlap strip cannot be measured (something close to the camera, "
+            f"or too dark or bright); "
+            f"{len(found)} of 9 frames across the range give the start value.")
+        return np.median(found, 0) if found else None
+
+    if matcher is not None:
+        matcher.start = lens_start
 
     w, h = frame_size(info)
     fsize = w * h * 3
@@ -438,7 +525,9 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             v = m.view.name
             name = f"{v}_f{idx:05d}"
             img = m.render(frame, tables[m.view.lens] if tables else None)
-            imwrite(img_dir / v / f"{name}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+            # full colour resolution (4:4:4) instead of the usual half: +0.6 dB, files 12-18 % larger
+            imwrite(img_dir / v / f"{name}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality,
+                    cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
             png = mask_png[v]
             for path in (msk_dir / v / f"{name}.png", cmsk_dir / v / f"{name}.jpg.png", brush_dir / f"{name}.png"):
                 with open(path, "wb") as f:
@@ -454,8 +543,13 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             got += k
         return True
 
+    # times frames carry in the filter graph: seconds after the seek point, or n / rate after the fps filter
+    graph_times = ([t - start for t in kf_times] if kf_mode else
+                   [n / rate for n in range(int((end - start) * rate) + 2)])
+    main_levels = lens_levels(graph_times, start)
+
     def run(decoder):
-        cmd = ffmpeg_cmd(info, start, end, rate, lut_path, decoder=decoder, keyframes=kf_mode)
+        cmd = ffmpeg_cmd(info, start, end, rate, lut_path, decoder=decoder, keyframes=kf_mode, levels=main_levels)
         log("ffmpeg " + " ".join(cmd[1:]))
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         n = 0
@@ -539,14 +633,21 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             return None
         stops = leveler.stops(t) if leveler is not None else np.zeros(2)
         ratio = np.ones(3) if ratio is None else np.asarray(ratio, float)
+        fm.update(stops=[round(float(x), 3) for x in stops], lens_ratio_bgr=[round(float(x), 4) for x in ratio])
+        if pre_lut:   # ffmpeg already evened out the exposure
+            if matcher is None:
+                return None
+            stops = np.zeros(2)
         g0 = np.full(3, 2.0 ** stops[0])
         g1 = 2.0 ** stops[1] / ratio  # BGR
-        fm.update(stops=[round(float(x), 3) for x in stops], lens_ratio_bgr=[round(float(x), 4) for x in ratio])
         return [make_table(g0, lut_applied), make_table(g1, lut_applied)]
 
-    def window_best(decoder, t0, t1, rate):
-        """- (score, frame, time) of the sharpest frame between t0 and t1, every frame at up to rate"""
-        cmd = ffmpeg_cmd(info, t0, t1, rate, lut_path, decoder=decoder)
+    def window_best(decoder, t0, t1, rate, frames=None):
+        """- (score, frame, time) of the sharpest frame between t0 and t1, every frame at up to rate
+        - t1 and rate None, frames 1: just the frame at t0"""
+        # a fraction of a second: one exposure for the whole window
+        lv = lens_levels([0.0], t0 if t1 is None else (t0 + t1) / 2)
+        cmd = ffmpeg_cmd(info, t0, t1, rate, lut_path, decoder=decoder, frames=frames, levels=lv)
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         best, n, buf = None, 0, bytearray(fsize)
         try:
@@ -556,7 +657,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
                 frame = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
                 s = score(frame)
                 if best is None or s > best[0]:
-                    best = (s, frame.copy(), t0 + n / rate)
+                    best = (s, frame.copy(), t0 + n / (rate or info.fps))
                 n += 1
         finally:
             if proc.poll() is None:
@@ -565,6 +666,32 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
         decoded[0] += n
         return best
 
+    def turn_blurred(times, skip):
+        """- {keyframe position: (time, blur) of the calmest frame near it} for the keyframes the camera's
+          turning blurs by more than KF_TURN_BLUR (motion data x shutter); empty without that data
+        - notes each keyframe's predicted blur in frames_meta as blur_px"""
+        from .motion import turn_blur
+        from .osv import read_shutter
+        att = None if video else movement(info)
+        shutter = None if att is None else read_shutter(info)
+        if shutter is None:
+            return {}
+        focal = max(m.view.focal for m in maps)
+        hw = int(KF_WINDOW * info.fps)
+        out = {}
+        for i, t in enumerate(times):
+            cand = np.array([t + d / info.fps for d in range(-hw, hw + 1) if start <= t + d / info.fps < end])
+            sh = shutter[np.clip(np.round(cand * info.fps).astype(int), 0, len(shutter) - 1)]
+            b = turn_blur(att, cand, sh, focal, info.fps)
+            kb = b[np.argmin(np.abs(cand - t))]
+            if not np.isfinite(kb):
+                continue
+            frames_meta[i]["blur_px"] = round(float(kb), 2)
+            j = int(np.nanargmin(b))
+            if i not in skip and kb > KF_TURN_BLUR and b[j] <= kb * 2 / 3:
+                out[i] = (float(cand[j]), float(b[j]))
+        return out
+
     def replace_blurred(decoder):
         """- keyframes clearly less sharp than the keyframes around them are swapped for the
           sharpest frame within KF_WINDOW s, decoded just there (turning, a door, a jolt)"""
@@ -572,15 +699,47 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
         sharp = [f["sharpness"] for f in frames_meta]
         from .posecheck import blurred
         flagged = sorted(blurred(list(range(len(sharp))), dict(enumerate(sharp)), KF_REPLACE_BELOW))
-        if not flagged:
+        turning = turn_blurred(times, set(flagged))
+        if not flagged and not turning:
             return 0
         rate = min(info.fps, KF_WINDOW_FPS)
+
+        def swap(i, got):
+            s, frame, t = got
+            fm = frames_meta[i]
+            ratio = fm.get("lens_ratio_bgr")   # keep the smoothed lens match of the keyframe
+            fm.update(time=round(t, 3), sharpness=round(s, 1), keyframe=round(times[i], 3))
+            fm.pop("blur_px", None)   # was the keyframe's
+            write(fm["index"], frame, brightness(fm, t, ratio))
+
+        swapped = 0
+        if turning:
+            log(f"Frames: {len(turning)} keyframe(s) blurred by the camera turning (over {KF_TURN_BLUR:g} px); "
+                f"trying the calmest frame within ±{KF_WINDOW:g} s of each.")
+        for k, (i, (tc, bc)) in enumerate(sorted(turning.items())):
+            progress(0.999, f"Calmer frame for keyframe {k + 1} of {len(turning)}")
+            try:
+                # seek a little before it: the first frame from there on is that one
+                got = window_best(decoder, tc - 0.3 / info.fps, None, None, frames=1)
+            except RuntimeError as e:
+                log(f"Could not read the frame at {tc:.2f} s: {e}")
+                continue
+            # frames between keyframes are compressed harder, so only a clear gain is worth it
+            if got is None or got[0] < sharp[i] * KF_MIN_GAIN:
+                continue
+            swap(i, (got[0], got[1], tc))
+            frames_meta[i]["blur_px"] = round(bc, 2)
+            swapped += 1
+        if turning:
+            log(f"Frames: replaced {swapped} of them with a calmer frame nearby." if swapped else
+                "Frames: no calmer frame near them was sharper; those keyframes stay.")
+        if not flagged:
+            return swapped
+        before = swapped
         log(f"Frames: {len(flagged)} keyframe(s) blurred compared with the ones around them; "
             f"looking for a sharper frame within ±{KF_WINDOW:g} s of each.")
-        swapped = 0
         for k, i in enumerate(flagged):
             progress(0.999, f"Sharper frame for blurred keyframe {k + 1} of {len(flagged)}")
-            fm = frames_meta[i]
             try:
                 got = window_best(decoder, max(start, times[i] - KF_WINDOW), min(end, times[i] + KF_WINDOW), rate)
             except RuntimeError as e:
@@ -589,12 +748,9 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             # frames between keyframes are compressed harder, so only a clear gain is worth it
             if got is None or got[0] < sharp[i] * KF_MIN_GAIN:
                 continue
-            s, frame, t = got
-            ratio = fm.get("lens_ratio_bgr")   # keep the smoothed lens match of the keyframe
-            fm.update(time=round(t, 3), sharpness=round(s, 1), keyframe=round(times[i], 3))
-            write(fm["index"], frame, brightness(fm, t, ratio))
+            swap(i, got)
             swapped += 1
-        log(f"Frames: replaced {swapped} of them with a sharper frame nearby." if swapped else
+        log(f"Frames: replaced {swapped - before} of them with a sharper frame nearby." if swapped > before else
             "Frames: no clearly sharper frame near them; the keyframes stay.")
         return swapped
 
@@ -642,6 +798,8 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             frames_meta.sort(key=lambda f: f["index"])
     finally:
         pool.shutdown(wait=True)
+        for d in tmp:
+            shutil.rmtree(d, ignore_errors=True)
 
     all_frames = ((prev or {}).get("frames", []) + frames_meta)
     meta = {
@@ -675,8 +833,8 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             log(f"Exposure correction applied: {st.min():+.2f} to {st.max():+.2f} stops.")
         if matcher is not None:
             med = np.median(rr, 0)
-            # med is the gain applied to the back lens: above 1 means it came out darker than the front
-            log(f"Back lens came out {abs(1 - 1 / med[1]) * 100:.1f} % {'darker' if med[1] > 1 else 'brighter'} "
+            # med is back / front; the back lens gets 1 / med
+            log(f"Back lens came out {abs(med[1] - 1) * 100:.1f} % {'brighter' if med[1] > 1 else 'darker'} "
                 f"than the front (median, green); "
                 f"range {rr[:, 1].min():.2f}–{rr[:, 1].max():.2f}. Corrected per frame.")
     return meta

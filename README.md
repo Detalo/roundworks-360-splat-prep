@@ -22,10 +22,10 @@ Roundworks skips the panorama:
 |---|---|---|
 | **Input** | A panorama stitched in DJI Studio and exported | The `.OSV` itself: both fisheye images, nothing stitched |
 | **Lens geometry** | One imagined centre for both lenses | The **factory calibration of each lens**, stored by DJI in the file |
-| **Image quality** | Resampled twice: into the panorama, then into cube faces | Resampled once, straight from the fisheye into undistorted views |
+| **Image quality** | Resampled twice: into the panorama, then into cube faces | Resampled once, straight from the fisheye into undistorted views; **16-bit colours** until the JPEG, which keeps full colour resolution |
 | **COLMAP** | Loose images, each placed on its own | A **camera rig**: every view of a moment moves together, and only views that look in similar directions are matched |
 | **Mask** | Per image, or none | **One mask** for the whole recording, in the layout Brush reads |
-| **Exposure** | Brightness jumps as the auto exposure changes | Evened out with the **ISO and shutter recorded in the file**; the back lens matched to the front |
+| **Exposure** | Brightness jumps as the auto exposure changes | Evened out with the **ISO and shutter recorded in the file**, before DJI's LUT; the back lens matched to the front |
 | **Colour** | Picked by hand | D-Log M or normal colours **read from the file** |
 | **Wrong poses** | Show up as doubled walls in the splat | Found by comparing every pose with the **camera's own orientation**, then placed again or removed |
 | **Orientation** | Whatever COLMAP chose | Levelled by **gravity**: down is down in the trainer |
@@ -34,11 +34,13 @@ Roundworks skips the panorama:
 
 An `.OSV` stores more than the picture. For every video frame the camera records its exposure, its colour profile and its own orientation, and Roundworks uses all of it:
 
-- **Colour profile:** D-Log M or normal colours is read from the file, and D-Log M is converted with DJI's own LUT.
+- **Colour profile:** D-Log M or normal colours is read from the file, and D-Log M is converted with DJI's own LUT, at 16 bit, so the LUT gets every shade of the 10-bit video.
+- **Exposure:** the ISO and shutter of every frame even out the auto exposure. With DJI's LUT this happens on the D-Log M values before the conversion, where every stop is the same step: the same point then differs by 7 levels between frames instead of 11. The back lens is matched to the front where both lenses see the same, leaving out frames with something close to the camera there.
 - **Standing still:** the accelerometer shows when you stopped walking. Those frames add nothing and are left out, which saves COLMAP time.
 - **Pose check:** every camera position COLMAP works out is compared with the orientation the camera measured itself (they agree to about 0.2°). A frame placed wrongly is placed again or removed, and breaks in the path or a bent model are found before they turn into doubled walls in the splat.
 - **Gravity:** the finished model is turned upright, so down is down in the trainer.
 - **Keyframes:** decoding only the video's keyframes makes the Frames stage about four times faster. A blurred keyframe is swapped for the sharpest frame next to it.
+- **Turning blur:** the motion data and the shutter time give the blur each keyframe gets from the camera turning. A keyframe blurred by more than 1.5 px is swapped for the calmest frame within a quarter of a second, if that one is clearly sharper.
 - **Fast turns:** where the camera turned more than 30° between two keyframes, frames are added in between, so COLMAP can still follow every view through the turn.
 
 COLMAP's result is checked too: an implausible camera rig is solved again with the factory geometry, a model that falls apart is retried with the other mapper, a step that fails on the GPU runs again on the CPU, and doubtful points are removed before training.

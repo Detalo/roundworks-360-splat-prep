@@ -67,6 +67,19 @@ def axis_angle_matrix(v):
     return np.eye(3) + math.sin(a) * K + (1 - math.cos(a)) * K @ K
 
 
+def turn_blur(att: Attitude, times, shutter, focal, fps):
+    """- motion blur in pixels that the camera's turning causes at these times: turn rate x shutter x
+      focal length (rate over one frame either side); nan where orientation or shutter is missing
+    - only turning: moving forward blurs far less at the distances splats are made of"""
+    out = np.full(len(times), np.nan)
+    for k, (t, s) in enumerate(zip(times, shutter)):
+        a, b = att.at([t - 1 / fps, t + 1 / fps])
+        if a is not None and b is not None and s > 0:
+            angle = math.acos(min(1.0, max(-1.0, (float(np.trace(a.T @ b)) - 1) / 2)))
+            out[k] = angle * fps / 2 * s * focal
+    return out
+
+
 def integrate_gyro(t, w, sign=1.0):
     """- orientation from angular rate samples (rad/s), starting at the identity; drifts slowly,
       which the pose check absorbs by lining up each frame only with its neighbours"""

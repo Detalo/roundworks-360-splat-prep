@@ -173,6 +173,36 @@ mask[:, :1024] = 0            # the letterboxed preview's left half is masked
 half = tex.copy()
 half[:, :320] = smeared[:, :320]
 check("frames: masked part does not count", abs(Sharpness(vinfo, mask)(half) / Sharpness(vinfo, mask)(tex) - 1) < 0.05)
+from osv2splat.extract import _levels, level_commands  # noqa: E402
+cmds = level_commands(0, [0.0, 1.0, 2.0, 3.0], [0.1, 0.1, -0.05, -0.05])
+check("exposure before the LUT: a command only where the offset changes, halfway between frames",
+      len(cmds) == 1 and cmds[0].startswith("1.5000 ") and "gomin 0.000000" in cmds[0], cmds)
+# colorlevels takes a negative input black point as "find it in the frame"
+check("exposure before the LUT: levels stay within 0..1",
+      all(0 <= v <= 1 for o in (0.155, -0.155, 0.0) for v in _levels(o)))
+from collections import deque  # noqa: E402
+from osv2splat.tone import LensMatcher, curves  # noqa: E402
+lm = LensMatcher.__new__(LensMatcher)   # strip = left half against right half of a 64 x 64 frame
+lm.to_lin, _ = curves(True)
+lm.window, lm.limit, lm.ok, lm.last, lm.size = deque(maxlen=7), (0.8, 1.25), True, np.ones(3), (128, 64)
+lm.start = lambda: np.full(3, 1.04)   # the pre-pass over the range
+ys, xs = np.mgrid[0:64, 0:64].astype(np.float32).reshape(2, 1, -1)
+lm.map_a, lm.map_b = (xs, ys), (xs + 64, ys)
+strip = cv2.GaussianBlur(rng.integers(20, 200, (64, 64, 3), dtype=np.uint8), (0, 0), 2.0)
+brighter = np.clip(255 * ((strip / 255.0) ** 2.4 * 1.06) ** (1 / 2.4), 0, 255).round().astype(np.uint8)
+other = cv2.GaussianBlur(rng.integers(20, 200, (64, 64, 3), dtype=np.uint8), (0, 0), 2.0)
+r = lm.update(np.hstack([strip, other]))
+check("lens match: a strip that does not line up (parallax) is left out", not lm.window, f"{len(lm.window)} kept")
+check("lens match: frames before the first measurable one get the start value, asked once",
+      abs(r[1] - 1.04) < 1e-9 and lm.start is None, f"{r[1]:.4f}")
+r = lm.update(np.hstack([strip, brighter]))
+check("lens match: back lens 6 % brighter is measured as 1.06", abs(r[1] - 1.06) < 0.01, f"{r[1]:.4f}")
+from osv2splat.motion import Attitude, axis_angle_matrix, turn_blur  # noqa: E402
+ts = np.arange(0, 2, 1 / 50)
+spin = Attitude("test", ts, [axis_angle_matrix([0, 1.0 * x, 0]) for x in ts])   # turning at 1 rad/s
+b = turn_blur(spin, [0.5, 1.0, 5.0], [0.01, 0.002, 0.01], 800, 50)
+check("turn blur: 1 rad/s for 1/100 s at 800 px focal is 8 px, 1/500 s 1.6 px, none outside the data",
+      abs(b[0] - 8) < 0.01 and abs(b[1] - 1.6) < 0.01 and np.isnan(b[2]), str(b))
 
 # 5. motion data from other cameras, built from their published formats
 import struct  # noqa: E402
