@@ -2,6 +2,65 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.5.0 – 2026-12-09
+
+**Easier to use**
+- **Recording check.** A newly opened recording is checked first, in two steps. **Material:** what
+  the file says about the recording, each point marked good, could be better, or a problem, with
+  what to film differently next time: lens calibration, resolution, length, colour profile,
+  exposure and white balance (locked or automatic, and how much they changed), noise (the ISO most
+  of the time), blur from turning (the share of keyframes blurred by more than 1.5 px, worked out
+  from the camera's motion data and the shutter time, and how fast the fastest turns were) and
+  movement (how much of the time you walked, from the accelerometer). Plain videos get source,
+  resolution and length; a 2:1 export is flagged, with a pointer to the `.OSV`. It reads only what
+  the file records and decodes no video, so it takes a second or two. **Settings:** what was set up
+  from the file, changeable in place: the quality level, the colour conversion and the evening out
+  of exposure and white balance, with the time estimate under them. Then the range, with an offer
+  to leave out standing still at the start and end of a walk (not yet seen on a real recording),
+  and the mask: **Mask below the horizon** masks in one click when nothing is painted yet. The
+  **Check** button in the bar opens it again and counts the points to improve; it can be switched
+  off for every recording that opens. It replaces the ⓘ details popover: everything the file
+  records is now at the foot of the first step.
+- **Quality levels.** One switch under Source: **Quick test** (a frame every 2 s, 3 views per lens
+  at 1200 px, 7,000 training steps at 1024 px: to see within minutes whether a recording works),
+  **Standard** (as before) or **Best** (9 views per lens at 2000 px and the loop search; COLMAP
+  takes several times longer). It sets frames per second, views, image size, matching, training
+  steps and training resolution; change one of them yourself and no level is marked. Best stays on
+  keyframes, so the Frames stage stays fast. **Reset settings** puts every setting back to how
+  Roundworks starts, apart from the recording, project folder, range, colours and trainer.
+- **How to film for a splat.** A short list of camera settings (8K, normal colours, shutter 1/500 s
+  or faster, ISO and white balance locked), how to walk, light and length. From the empty preview
+  and from the recording check.
+- **Why Run is off.** A line under the stages says why: no stage ticked, no project folder, no
+  recording open, the Recording field naming another file, or fewer than 3 frames in the range.
+- **Tidier settings.** COLMAP and Training fold away (folded at first), Frames, Picture and Views
+  can be folded too; a folded section shows in one line what is set, or a warning from it. The
+  colour profile tip and the advice to lock exposure and white balance moved into the recording
+  check, and the switch is called **Even out exposure and white balance**.
+
+**Colours**
+- **White balance is evened out too.** The Osmo 360 records the white balance it chose for every
+  frame, and with auto white balance it moves during a walk (5084–6236 K in a test file), shifting
+  the colour of the same spot with it. **Even out exposure and white balance** now takes that shift
+  out as well: red and blue are each moved by 0.017 stops per mired against green, towards the
+  median white balance of the range (at most 40 mired). The strength was fitted on 380,000 pairs of
+  observations of the same COLMAP points in a D-Log M walk. With DJI's LUT it is done before the
+  LUT, with the exposure. On another stretch of the same walk, points seen at 10 mired or more
+  apart differed in colour 6–10 % less between frames (red/green 5.5 → 4.9 levels, blue/green
+  5.2 → 4.9); points seen at the same white balance stayed as they were. A modest gain: most of the
+  colour difference between such frames has other causes, so locking the white balance in the
+  camera is still better. Recordings with a fixed white balance are not touched, and the switch
+  now also turns on by itself when only the white balance changes. Checked on D-Log M; normal
+  colours get the same correction, not yet checked on a recording.
+
+**Fixes**
+- **The Mac launcher starts again after installing or updating.** The release zips of 1.0.0, 1.3.0
+  and 1.4.0 were built on Windows with Windows line endings, and macOS refused to start
+  `Start Roundworks.command` (`/bin/bash^M: bad interpreter`). The zip now keeps the files as
+  committed, and the release script stops if a shell script has Windows line endings. If 1.4.0
+  does not start on your Mac, install 1.5.0 with the Terminal command, or run
+  `perl -pi -e 's/\r$//' ~/Roundworks/"Start Roundworks.command"` once.
+
 ## 1.4.0 – 2026-12-09
 
 **Colours**

@@ -404,11 +404,11 @@ code { font: inherit; font-weight: 600; }
       <figcaption>Four views from one frame: up, front, right, down. Where the person filming would be, the mask is dark red.</figcaption>
     </figure>
 
-    <p class="stage-p" data-rise><b>Your exposure changes during a walk,</b> so the same wall comes out brighter or darker from frame to frame. Roundworks evens it out with the ISO and shutter recorded in the file, and with DJI's LUT it does so on the D-Log M values before the conversion, where every stop is the same step.</p>
+    <p class="stage-p" data-rise><b>Your exposure and white balance change during a walk,</b> so the same wall comes out brighter or darker, warmer or cooler from frame to frame. Roundworks evens them out with the ISO, shutter and white balance recorded in the file, and with DJI's LUT it does so on the D-Log M values before the conversion, where every stop is the same step.</p>
     <div class="evidence ui-card" data-ui data-rise style="--i:1">
-      <div class="ui-check"><i><svg viewBox="0 0 12 12" fill="none" stroke="#fff" stroke-width="2"><path d="M2 6.5 5 9l5-6"/></svg></i>Even out exposure over time</div>
+      <div class="ui-check"><i><svg viewBox="0 0 12 12" fill="none" stroke="#fff" stroke-width="2"><path d="M2 6.5 5 9l5-6"/></svg></i>Even out exposure and white balance</div>
       <div class="ui-check"><i><svg viewBox="0 0 12 12" fill="none" stroke="#fff" stroke-width="2"><path d="M2 6.5 5 9l5-6"/></svg></i>Match back lens to front lens</div>
-      <p class="ui-note">Exposure changes by 4.1 stops in this recording; the correction evens out up to ±2 stops.</p>
+      <p class="ui-note">The camera changed exposure by 4.1 stops and white balance between 5,084 and 6,236 K in this recording; exposure is evened out up to ±2 stops.</p>
     </div>
 
     <p class="stage-p" data-rise><b>COLMAP gets a camera rig,</b> not a pile of loose images: every view of a moment moves together, and only views that look in similar directions are matched. You paint one mask for the whole recording instead of masking every image.</p>
@@ -419,7 +419,7 @@ code { font: inherit; font-weight: 600; }
   <h2 id="steps-h" data-rise>Five steps, one window</h2>
   <ol class="cells">
     <li class="cell" data-rise>
-      <div class="txt"><h3>Open</h3><p>Choose an <code>.OSV</code> file. The lens calibration stored in it is used, so nothing has to be stitched or calibrated. Several recordings go into a queue that runs them one after another.</p></div>
+      <div class="txt"><h3>Open</h3><p>Choose an <code>.OSV</code> file. The lens calibration stored in it is used, so nothing has to be stitched or calibrated. Roundworks checks the recording first and says what to film differently next time. Several recordings go into a queue that runs them one after another.</p></div>
       <div class="frag f" data-ui>
         <span class="lbl">Recording (OSV or video)</span>
         <div class="row"><div class="field">/Users/Shared/Roundworks/Park.OSV</div><span class="browse">Browse</span></div>
@@ -486,6 +486,7 @@ code { font: inherit; font-weight: 600; }
       <h3>What the file tells it</h3>
       <ul class="bands">
         <li class="band"><span class="k">Colour profile</span><span class="v"><b>D-Log M or normal colours, read from the file.</b><span>D-Log M is converted with DJI's own LUT, at 16 bit, so the LUT gets every shade of the 10-bit video.</span></span></li>
+        <li class="band"><span class="k">White balance</span><span class="v"><b>Auto white balance is evened out too.</b><span>Red and blue are moved back towards the recording's median white balance, before DJI's LUT.</span></span></li>
         <li class="band"><span class="k">Standing still</span><span class="v"><b>Frames where you stopped walking are left out.</b><span>The accelerometer shows it; COLMAP saves the time.</span></span></li>
         <li class="band"><span class="k">Pose check</span><span class="v"><b>Every camera position is compared with the camera's own orientation.</b><span>They agree to about 0.2°; a frame placed wrongly is placed again or removed.</span></span></li>
         <li class="band"><span class="k">Gravity</span><span class="v"><b>The finished model stands upright.</b><span>Down is down when you open it in the trainer.</span></span></li>
@@ -499,6 +500,8 @@ code { font: inherit; font-weight: 600; }
     <div data-rise style="--i:1">
       <h3>For long sessions</h3>
       <ul class="bands">
+        <li class="band"><span class="k">Recording check</span><span class="v"><b>Each recording is checked when it opens.</b><span>Resolution, colour profile, exposure, noise, blur from turning and movement, with what to film differently next time.</span></span></li>
+        <li class="band"><span class="k">Quality levels</span><span class="v"><b>Quick test, Standard or Best.</b><span>One switch sets frames, views, image size, matching and training.</span></span></li>
         <li class="band"><span class="k">Time estimate</span><span class="v"><b>How long a run takes and how much disk it needs, before you start.</b><span>It learns from every run on your computer and counts down while it runs.</span></span></li>
         <li class="band"><span class="k">Loop search</span><span class="v"><b>Places you walked past twice are tied together.</b><span>COLMAP looks for the images that look alike, wherever they are in the recording.</span></span></li>
         <li class="band"><span class="k">Quality</span><span class="v"><b>How close the splat comes to photos it never saw.</b><span>Each held-back photo next to its render, to compare settings.</span></span></li>
@@ -547,7 +550,7 @@ code { font: inherit; font-weight: 600; }
         <ul class="bands">
           <li class="band"><span class="k">Camera</span><span class="v"><b>DJI Osmo 360, recording to .OSV.</b><span>Insta360 and GoPro Max are not supported. Phone and action-cam videos work, but COLMAP has to estimate their lens.</span></span></li>
           <li class="band"><span class="k">Movement</span><span class="v"><b>Walk through the space.</b><span>Standing still or turning on the spot gives COLMAP no depth.</span></span></li>
-          <li class="band"><span class="k">Frames</span><span class="v"><b>1–2 frames per second is plenty at walking speed.</b><span>Every setting in the app has a small i that explains it.</span></span></li>
+          <li class="band"><span class="k">Settings</span><span class="v"><b>Shutter 1/500 s or faster; ISO and white balance locked.</b><span>In the camera's PRO mode. The app checks every recording and lists what matters in How to film for a splat.</span></span></li>
           <li class="band"><span class="k">Colour</span><span class="v"><b>Film with the normal colour profile, not D-Log M.</b><span>The app reads the profile from the file; D-Log M is converted with DJI's LUT.</span></span></li>
         </ul>
       </div>

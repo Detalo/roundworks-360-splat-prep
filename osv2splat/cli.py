@@ -53,7 +53,7 @@ def main(argv=None):
     ap.add_argument("--stages", default="extract,colmap")
     ap.add_argument("--trainer", default="brush", choices=["brush", "lichtfeld"])
     ap.add_argument("--steps", type=int, default=30000)
-    ap.add_argument("--no-exposure", action="store_true", help="Do not even out exposure over time")
+    ap.add_argument("--no-exposure", action="store_true", help="Do not even out exposure and white balance over time")
     ap.add_argument("--no-lens-match", action="store_true", help="Do not match the back lens to the front lens")
     ap.add_argument("--append", action="store_true",
                     help="Add this recording's frames to those already in the project (several recordings, one model)")

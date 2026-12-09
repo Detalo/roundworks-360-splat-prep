@@ -11,10 +11,9 @@
 <header class="bar">
   <h1 class="brand" title="Masked frames and COLMAP poses from 360° video, ready for Brush and LichtFeld Studio">Roundworks</h1>
   <p class="facts" id="facts">No file open</p>
-  <button class="icon-btn" id="btn-info" type="button" popovertarget="details" aria-label="Recording details" title="Recording details" hidden>
-    <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="8.25" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="6.2" r="1.1" fill="currentColor"/><path d="M10 9v5.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+  <button class="btn btn-quiet btn-sm btn-log" id="btn-check" type="button" title="What the recording is like, and what to film differently next time" hidden>
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 4.25 4 5.75l2.5-3M2.5 11.25 4 12.75l2.5-3M9 4.5h4.5M9 11.5h4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Check<span class="count" id="check-count" hidden></span>
   </button>
-  <div id="details" class="details" popover aria-label="Recording details"></div>
   <div class="bar-actions">
     <button class="btn" id="btn-open" type="button">Open…</button>
     <button class="btn" id="btn-queue-add" type="button" disabled title="Frames and COLMAP with the current settings, after the runs before it">Add to queue</button>
@@ -55,7 +54,10 @@
           <p class="empty-title">Open an Osmo 360 recording</p>
           <p class="empty-text">The two fisheye lenses are shown here as one 360° frame. Paint over yourself and anything else that should not end up in the splat.</p>
           <p class="empty-text">Ordinary videos from a phone or action cam (MP4, MOV) open too.</p>
-          <button class="btn btn-primary" type="button" id="btn-open-empty">Open…</button>
+          <div class="empty-actions">
+            <button class="btn btn-primary" type="button" id="btn-open-empty">Open…</button>
+            <button class="btn btn-quiet" type="button" data-guide>How to film for a splat</button>
+          </div>
         </div>
         <div class="print-loading" id="print-loading" hidden>Reading frame…</div>
         <div class="thumb-note" aria-hidden="true">Preview · loading the exact frame</div>
@@ -111,6 +113,19 @@
       </fieldset>
 
       <fieldset>
+        <legend>Quality</legend>
+        <div class="seg seg-full" role="radiogroup" aria-label="Quality" id="quality">
+          <button type="button" role="radio" aria-checked="false" data-value="quick">Quick test</button>
+          <button type="button" role="radio" aria-checked="true" data-value="standard">Standard</button>
+          <button type="button" role="radio" aria-checked="false" data-value="best">Best</button>
+        </div>
+        <div class="quality-foot">
+          <p class="note" id="quality-note"></p>
+          <button type="button" class="btn btn-quiet btn-sm" id="btn-reset" hidden title="Every setting back to how Roundworks starts, apart from the recording, project folder, range, colours and trainer">Reset settings</button>
+        </div>
+      </fieldset>
+
+      <fieldset data-fold="open">
         <legend>Frames</legend>
         <div class="grid2">
           <label class="field">Per second <input type="number" id="fps" class="num" min="0.1" max="25" step="0.1" value="1"></label>
@@ -128,7 +143,7 @@
         <p class="note" id="decode-note"></p>
       </fieldset>
 
-      <fieldset>
+      <fieldset data-fold="open">
         <legend>Picture</legend>
         <label class="field">Colour profile of the recording
           <select id="colour">
@@ -142,16 +157,14 @@
           <span class="pathrow"><input type="text" id="lut" placeholder="/path/to/lut.cube" spellcheck="false"><button type="button" class="btn btn-quiet btn-sm" data-pick="lut" data-target="lut">Browse</button></span>
         </label>
         <p class="note" id="colour-note"></p>
-        <p class="tip"><b>Tip:</b> for splats, film with the camera's <b>normal colour profile</b>, not D-Log M. Normal colours come out of the camera finished and consistent from shot to shot. D-Log M has to be converted, shows more noise in dark areas, and the exposure correction can only approximate its curve.</p>
         <div class="checks osv-only">
-          <label class="check"><input type="checkbox" id="match-exposure" checked> Even out exposure over time</label>
+          <label class="check"><input type="checkbox" id="match-exposure" checked> Even out exposure and white balance</label>
           <label class="check"><input type="checkbox" id="match-lenses" checked> Match back lens to front lens</label>
         </div>
         <p class="note osv-only" id="exposure-note"></p>
-        <p class="note osv-only">Uses ISO and shutter from the file and the strip both lenses see. The preview shows the frames uncorrected.</p>
       </fieldset>
 
-      <fieldset>
+      <fieldset data-fold="open">
         <legend>Views</legend>
         <p class="note video-only">A plain video gives one view per frame: the whole picture, scaled to the image size.</p>
         <div class="field osv-only">Lenses
@@ -177,7 +190,7 @@
         </div>
       </fieldset>
 
-      <fieldset>
+      <fieldset data-fold="closed">
         <legend>COLMAP</legend>
         <div class="grid2">
           <label class="field">Mapper
@@ -197,7 +210,7 @@
         <p class="note" id="matcher-note"></p>
       </fieldset>
 
-      <fieldset>
+      <fieldset data-fold="closed">
         <legend>Training</legend>
         <div class="grid2">
           <label class="field">Trainer
@@ -234,6 +247,7 @@
           <label class="check"><input type="checkbox" name="stage" value="colmap" checked> COLMAP</label>
           <label class="check"><input type="checkbox" name="stage" value="train"> Training</label>
         </div>
+        <p class="note why" id="run-why" aria-live="polite"></p>
         <p class="note" id="stage-note"></p>
         <p class="note" id="time-note"></p>
       </fieldset>
@@ -351,6 +365,79 @@
   </div>
 </footer>
 <div id="help" class="details help-pop" popover role="dialog" aria-labelledby="help-title"><section><h2 id="help-title"></h2><div id="help-body"></div></section></div>
+<dialog id="check" class="wizard" aria-labelledby="check-title">
+  <form method="dialog" class="wizard-card">
+    <header class="wizard-head">
+      <div class="wizard-titles">
+        <p class="wizard-file num" id="check-file"></p>
+        <h2 id="check-title">Check the recording</h2>
+      </div>
+      <ol class="wizard-steps" aria-label="Steps">
+        <li id="check-step-1" aria-current="step"><span class="num">1</span> Material</li>
+        <li id="check-step-2"><span class="num">2</span> Settings</li>
+      </ol>
+    </header>
+    <section class="wizard-body" id="check-material" aria-labelledby="check-step-1">
+      <p class="check-verdict" id="check-verdict" aria-live="polite"></p>
+      <ul class="check-list" id="check-list"></ul>
+      <p class="check-guide">The whole list for your next recording: <button type="button" class="link-btn" data-guide>How to film for a splat</button></p>
+      <details class="check-more" id="check-more">
+        <summary>Everything the file records</summary>
+        <div class="rec-details" id="check-details"></div>
+      </details>
+    </section>
+    <section class="wizard-body" id="check-setup" aria-labelledby="check-step-2" hidden>
+      <p class="check-verdict">Set from the recording. Change it here, or later in the settings.</p>
+      <ul class="setup-list" id="setup-list"></ul>
+      <p class="note setup-time" id="setup-time"></p>
+    </section>
+    <footer class="wizard-foot">
+      <label class="check"><input type="checkbox" id="check-auto" checked> Check every recording when it opens</label>
+      <button type="button" class="btn btn-quiet" id="check-back" hidden>Back</button>
+      <button type="button" class="btn btn-primary" id="check-next">Next</button>
+    </footer>
+  </form>
+</dialog>
+<dialog id="guide" class="wizard guide" aria-labelledby="guide-title">
+  <div class="wizard-card">
+    <header class="wizard-head">
+      <div class="wizard-titles">
+        <p class="wizard-file">Before the next recording</p>
+        <h2 id="guide-title">How to film for a splat</h2>
+      </div>
+    </header>
+    <div class="wizard-body">
+      <p class="guide-lead">A splat holds only what the video shows. These matter most, roughly in this order.</p>
+      <h3>Camera settings (Osmo 360, PRO mode)</h3>
+      <ul>
+        <li><b>8K</b> and the <b>normal colour profile</b>, not D-Log M: colours come out finished, with less noise in dark areas.</li>
+        <li><b>Shutter 1/500 s or faster.</b> Turning blurs the picture, more the longer the shutter is open: at 1/500 s a turn of 40° per second smears about 1 px, at 1/100 s about 6 px.</li>
+        <li><b>ISO locked</b>, as low as the light allows. Up to about 800 the picture stays clean; above 3200 the noise costs COLMAP points.</li>
+        <li><b>White balance fixed</b>, about 5500 K in daylight. Automatic exposure and white balance change the colour of the same wall from frame to frame; Roundworks evens much of that out, not all.</li>
+      </ul>
+      <h3>Walking</h3>
+      <ul>
+        <li><b>Keep moving, slowly.</b> COLMAP places the camera from how the view shifts as it moves. Standing and turning on the spot adds nothing; Roundworks leaves those frames out.</li>
+        <li><b>Turn slowly</b>, and walk around what matters rather than past it.</li>
+        <li><b>Pass places twice</b>, from another side or on the way back: <i>Video pairs + loop search</i> (or <b>Best</b>) ties them together.</li>
+        <li>Hold the camera on the stick above your head. You and the stick are masked; everything under the horizon can be masked with one click.</li>
+      </ul>
+      <h3>Light and place</h3>
+      <ul>
+        <li><b>Bright, even light.</b> Overcast daylight is ideal; at dusk the shutter cannot stay short.</li>
+        <li><b>Little that moves:</b> people, cars and branches in the wind come out blurred in the splat.</li>
+        <li>Glass, mirrors and plain white walls give COLMAP little to hold on to.</li>
+      </ul>
+      <h3>Length</h3>
+      <ul>
+        <li>One to five minutes per recording. Film a large place in parts and add them to one project.</li>
+      </ul>
+    </div>
+    <footer class="wizard-foot">
+      <button type="button" class="btn btn-primary" id="guide-close">Close</button>
+    </footer>
+  </div>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div id="update" class="details update-pop" popover role="dialog" aria-labelledby="update-title">
   <section>

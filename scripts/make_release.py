@@ -50,11 +50,16 @@ def main(argv=None):
     body = notes(v)
     out = ROOT / "dist" / f"roundworks-{v}.zip"
     out.parent.mkdir(exist_ok=True)
-    git("archive", "--format=zip", f"--prefix=roundworks-{v}/", "-o", str(out), "HEAD")
+    # the files as committed: with core.autocrlf on (Git for Windows) the zip got CRLF, and macOS
+    # refuses a launcher whose first line ends in "bash\r" (1.0.0, 1.3.0 and 1.4.0 shipped so)
+    git("-c", "core.autocrlf=false", "archive", "--format=zip", f"--prefix=roundworks-{v}/", "-o", str(out), "HEAD")
     with zipfile.ZipFile(out) as z:
         names = z.namelist()
+        crlf = [n for n in names if n.endswith((".sh", ".command")) and b"\r" in z.read(n)]
     if f"roundworks-{v}/osv2splat/__init__.py" not in names:
         sys.exit("The zip does not contain osv2splat/__init__.py")
+    if crlf:
+        sys.exit("Windows line endings in shell scripts, macOS cannot run them: " + ", ".join(crlf))
     print(f"Built {out.relative_to(ROOT)} ({out.stat().st_size >> 10} KB, {len(names)} entries) from {git('rev-parse', '--short', 'HEAD')}")
 
     if not a.publish:

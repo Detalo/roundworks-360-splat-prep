@@ -1,1 +1,4 @@
 *.bat -text
+# shell scripts run on macOS: LF in every checkout and every zip
+*.sh text eol=lf
+*.command text eol=lf

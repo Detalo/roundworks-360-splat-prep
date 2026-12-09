@@ -48,15 +48,16 @@ def _levels(offset):
 
 
 def _level_pairs(offset):
-    return [(f"{c}{k}", f"{v:.6f}") for c in "rgb" for k, v in zip(("imin", "imax", "omin", "omax"), _levels(offset))]
+    """- offset: (r, g, b)"""
+    return [(f"{c}{k}", f"{v:.6f}") for c, o in zip("rgb", offset) for k, v in zip(("imin", "imax", "omin", "omax"), _levels(o))]
 
 
 def level_commands(lens, graph_times, offsets):
-    """- sendcmd lines for one lens: each frame's offset, from halfway after the frame before
+    """- sendcmd lines for one lens: each frame's (r, g, b) offset, from halfway after the frame before
       (the first frame's offset is set on the filter itself; unchanged offsets are left out)"""
-    out, last = [], offsets[0] if offsets else 0.0
+    out, last = [], offsets[0] if offsets else (0.0,) * 3
     for i in range(1, len(offsets)):
-        if abs(offsets[i] - last) < 5e-4:
+        if max(abs(a - b) for a, b in zip(offsets[i], last)) < 5e-4:
             continue
         at = (graph_times[i - 1] + graph_times[i]) / 2
         out.append(f"{at:.4f} " + ", ".join(f"colorlevels@l{lens} {k} {v}" for k, v in _level_pairs(offsets[i])) + ";")
@@ -67,7 +68,7 @@ def level_commands(lens, graph_times, offsets):
 def ffmpeg_cmd(info, start, end, rate, lut=None, decoder="cpu", scale=None, frames=None, keyframes=False, levels=None):
     """- ffmpeg command that pipes raw BGR frames: both lenses side by side, or the plain video
     - decoder: key of gpu.DECODERS; scale: output size (previews); keyframes: decode only those
-    - levels: per lens (offset, sendcmd file or None): added to the code values before the LUT"""
+    - levels: per lens ((r, g, b) offset, sendcmd file or None): added to the code values before the LUT"""
     from .gpu import DECODERS, lens_chain
     fps = f"fps={rate:.6f}," if rate else ""
     if info.kind == "video":
@@ -427,9 +428,9 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             (d / m.view.name).mkdir(parents=True, exist_ok=True)
     mask_png = {m.view.name: cv2.imencode(".png", m.mask)[1].tobytes() for m in maps}
 
-    # brightness: even out exposure over time, match back lens to front lens
-    from .osv import read_exposure
-    from .tone import ExposureLeveler, LensMatcher, make_table
+    # brightness: even out exposure and white balance over time, match back lens to front lens
+    from .osv import read_exposure, read_white_balance
+    from .tone import ExposureLeveler, LensMatcher, WhiteBalanceLeveler, make_table
     from .luts import resolve as resolve_colour
     lut_path, curve = resolve_colour(opts, log)
     lut_applied = curve == "gamma"  # finished Rec.709-like colours (LUT applied or normal profile)
@@ -441,7 +442,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
              "normal": "Colour: normal profile, no conversion.",
              "custom": f"Colour: own LUT {Path(lut_path).name if lut_path else '(none chosen)'}.",
              "dlog": "Colour: D-Log M kept flat."}.get(colour, ""))
-    leveler = None
+    leveler = wb = None
     if opts.get("match_exposure", True):
         expo = read_exposure(info)
         if expo is None:
@@ -452,13 +453,25 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             log(f"Exposure varies from {lo:+.1f} to {hi:+.1f} stops around the median in this range; "
                 f"evening out, at most ±{leveler.max:.1f} stops"
                 + (", in D-Log M before the LUT." if lut_path and info.colour_profile != "normal" else "."))
+        kelvin = read_white_balance(info)
+        wb = WhiteBalanceLeveler(kelvin, info.fps, start, end) if kelvin is not None else None
+        if wb is not None and (wb.kelvin is None or 1e6 / wb.kelvin[0] - 1e6 / wb.kelvin[1] < 2):   # none, or fixed
+            wb = None
+        if wb is not None:
+            log(f"White balance varies from {wb.kelvin[0]:.0f} to {wb.kelvin[1]:.0f} K in this range; "
+                "evening out its colour shift.")
     # with a LUT the exposure is evened out on the D-Log M values before it, as an offset in ffmpeg:
     # on COLMAP points seen at 0.6+ stops apart the colours then differed by 7.1 levels, after the
     # LUT (gamma 2.4) by 8.8, uncorrected by 11.0 (noise floor 4.3)
-    pre_lut = (leveler is not None and lut_path is not None and info.colour_profile != "normal"
+    pre_lut = ((leveler is not None or wb is not None) and lut_path is not None and info.colour_profile != "normal"
                and info.kind != "video")   # ffmpeg_cmd adds the levels to the two lenses only
     from .tone import DLOG_STOP
     tmp = []   # temp folder for the sendcmd files, made when the first one is written
+
+    def lens_stops(t):
+        """- (2, 3): correction in stops per lens and BGR channel at time t, exposure plus white balance"""
+        e = leveler.stops(t) if leveler is not None else np.zeros(2)
+        return e[:, None] + (wb.stops(t) if wb is not None else np.zeros(3))[None, :]
 
     def lens_levels(graph_times, origin):
         """- per lens (first offset, sendcmd file) for frames at these filter-graph times, or None"""
@@ -466,7 +479,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             return None
         out = []
         for li in range(2):
-            offs = [DLOG_STOP * float(leveler.stops(origin + t)[li]) for t in graph_times]
+            offs = [tuple(DLOG_STOP * lens_stops(origin + t)[li, ::-1]) for t in graph_times]
             lines = level_commands(li, graph_times, offs)
             f = None
             if lines:
@@ -474,7 +487,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
                     tmp.append(Path(tempfile.mkdtemp(prefix="roundworks-")))
                 f = tmp[0] / f"levels{li}.txt"
                 f.write_text("\n".join(lines) + "\n")
-            out.append((offs[0] if offs else 0.0, str(f) if f else None))
+            out.append((offs[0] if offs else (0.0,) * 3, str(f) if f else None))
         return out
     video = info.kind == "video"
     lenses = (0,) if video else g.lens_indices(opts.get("lenses"))
@@ -629,16 +642,18 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
 
     def brightness(fm, t, ratio):
         """- brightness tables for a frame at time t, noted in its frame entry"""
-        if leveler is None and matcher is None:
+        if leveler is None and wb is None and matcher is None:
             return None
-        stops = leveler.stops(t) if leveler is not None else np.zeros(2)
+        stops = lens_stops(t)
         ratio = np.ones(3) if ratio is None else np.asarray(ratio, float)
-        fm.update(stops=[round(float(x), 3) for x in stops], lens_ratio_bgr=[round(float(x), 4) for x in ratio])
-        if pre_lut:   # ffmpeg already evened out the exposure
+        fm.update(stops=[round(float(x), 3) for x in stops[:, 1]], lens_ratio_bgr=[round(float(x), 4) for x in ratio])
+        if wb is not None:
+            fm["wb_stops_bgr"] = [round(float(x), 3) for x in wb.stops(t)]
+        if pre_lut:   # ffmpeg already evened out exposure and white balance
             if matcher is None:
                 return None
-            stops = np.zeros(2)
-        g0 = np.full(3, 2.0 ** stops[0])
+            stops = np.zeros((2, 3))
+        g0 = 2.0 ** stops[0]
         g1 = 2.0 ** stops[1] / ratio  # BGR
         return [make_table(g0, lut_applied), make_table(g1, lut_applied)]
 
@@ -831,6 +846,9 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
         rr = np.array([f["lens_ratio_bgr"] for f in corr])
         if leveler is not None:
             log(f"Exposure correction applied: {st.min():+.2f} to {st.max():+.2f} stops.")
+        if wb is not None:
+            bs = np.array([f["wb_stops_bgr"][0] for f in corr])
+            log(f"White balance correction applied: blue {bs.min():+.2f} to {bs.max():+.2f} stops, red the opposite.")
         if matcher is not None:
             med = np.median(rr, 0)
             # med is back / front; the back lens gets 1 / med
