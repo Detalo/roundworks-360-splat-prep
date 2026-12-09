@@ -2,6 +2,20 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.4.0-beta.1 – pre-release
+
+Beta for testing, from the `beta/image-quality` branch.
+
+- **Colours stay precise until the end.** FFmpeg turned the 10-bit video into 8 bit right after
+  decoding, so DJI's LUT (and your own) worked on rounded D-Log M values. Frames now stay 16-bit
+  until the LUT and the conversion to RGB are done. On an 8K D-Log M keyframe the colours were off
+  by 1.0 level on average and by up to 60 at colour edges; now by at most 1. Normal colours gain
+  too (0.6 → 0.3 on average). The previews keep the fast way. Frames take a little longer:
+  27 → 29 s for 32 frames of 8K D-Log M with NVDEC on a Quadro P1000.
+- **Images keep the full colour resolution.** The JPEGs now store colour for every pixel (4:4:4)
+  instead of one colour per 2 × 2 pixels. Colour edges stay crisp; the files get 12–18 % larger,
+  which the disk space estimate now counts.
+
 ## 1.3.0 – 2026-12-07
 
 **Matching**

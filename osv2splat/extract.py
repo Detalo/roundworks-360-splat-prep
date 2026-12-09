@@ -57,6 +57,11 @@ def ffmpeg_cmd(info, start, end, rate, lut=None, decoder="cpu", scale=None, fram
         chain = (f"{lens_chain(decoder, l0.stream, fps, info.bit_depth)}{per_lens}[a];"
                  f"{lens_chain(decoder, l1.stream, fps, info.bit_depth)}{per_lens}[b];"
                  "[a][b]hstack=inputs=2")
+    if not scale:
+        # full-size frames: 16-bit RGB until the end. Otherwise format=bgr24 makes ffmpeg turn the
+        # 10-bit video into 8 bit right after decoding, and the LUT works on rounded log values
+        # (D-Log M + DJI LUT on 8K: off by 1.0 level on average and up to 60; 16-bit: at most 1)
+        chain += ",format=gbrp16le"
     if lut:
         chain += f",lut3d=file='{_ff_escape(lut)}'"
     chain += ",format=bgr24"
@@ -438,7 +443,9 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             v = m.view.name
             name = f"{v}_f{idx:05d}"
             img = m.render(frame, tables[m.view.lens] if tables else None)
-            imwrite(img_dir / v / f"{name}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+            # full colour resolution (4:4:4) instead of the usual half: +0.6 dB, files 12-18 % larger
+            imwrite(img_dir / v / f"{name}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality,
+                    cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
             png = mask_png[v]
             for path in (msk_dir / v / f"{name}.png", cmsk_dir / v / f"{name}.jpg.png", brush_dir / f"{name}.png"):
                 with open(path, "wb") as f:
