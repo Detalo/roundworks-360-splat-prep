@@ -2,6 +2,17 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.4.0-beta.4 – pre-release
+
+Beta for testing, from the `beta/image-quality` branch. Includes everything from 1.4.0-beta.3.
+
+- **Lens matching from the first frame.** When the first frame has something close to the camera
+  where the lenses overlap, nine small keyframes spread over the range are measured first, and
+  their median is used until a frame can be measured itself. Before, those frames stayed
+  uncorrected (1.4.0-beta.3) or got the 25 % limit (1.3.0). On the table-top recording the first
+  seven frames now get 7.0 %, the frames after them 7 to 10 %. It takes about 4 s, and only when
+  the first frame cannot be measured.
+
 ## 1.4.0-beta.3 – pre-release
 
 Beta for testing, from the `beta/image-quality` branch. Includes everything from 1.4.0-beta.2.

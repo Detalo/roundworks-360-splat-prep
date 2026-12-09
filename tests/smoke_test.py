@@ -185,13 +185,16 @@ from osv2splat.tone import LensMatcher, curves  # noqa: E402
 lm = LensMatcher.__new__(LensMatcher)   # strip = left half against right half of a 64 x 64 frame
 lm.to_lin, _ = curves(True)
 lm.window, lm.limit, lm.ok, lm.last, lm.size = deque(maxlen=7), (0.8, 1.25), True, np.ones(3), (128, 64)
+lm.start = lambda: np.full(3, 1.04)   # the pre-pass over the range
 ys, xs = np.mgrid[0:64, 0:64].astype(np.float32).reshape(2, 1, -1)
 lm.map_a, lm.map_b = (xs, ys), (xs + 64, ys)
 strip = cv2.GaussianBlur(rng.integers(20, 200, (64, 64, 3), dtype=np.uint8), (0, 0), 2.0)
 brighter = np.clip(255 * ((strip / 255.0) ** 2.4 * 1.06) ** (1 / 2.4), 0, 255).round().astype(np.uint8)
 other = cv2.GaussianBlur(rng.integers(20, 200, (64, 64, 3), dtype=np.uint8), (0, 0), 2.0)
-lm.update(np.hstack([strip, other]))
+r = lm.update(np.hstack([strip, other]))
 check("lens match: a strip that does not line up (parallax) is left out", not lm.window, f"{len(lm.window)} kept")
+check("lens match: frames before the first measurable one get the start value, asked once",
+      abs(r[1] - 1.04) < 1e-9 and lm.start is None, f"{r[1]:.4f}")
 r = lm.update(np.hstack([strip, brighter]))
 check("lens match: back lens 6 % brighter is measured as 1.06", abs(r[1] - 1.06) < 0.01, f"{r[1]:.4f}")
 

@@ -80,11 +80,10 @@ class LensMatcher:
         self.map_b = (maps[1][0][ys, xs][None], maps[1][1][ys, xs][None])
         self.size = (lenses[0].width * 2, lenses[0].height)
         self.last = np.ones(3)
+        self.start = None   # optional callable: a start value, asked once if the first frame says nothing
 
-    def update(self, frame_bgr):
-        """- feed one full-size frame; returns the smoothed back/front ratio per channel (BGR)"""
-        if not self.ok:
-            return self.last
+    def measure(self, frame_bgr):
+        """- back/front ratio per channel (BGR) of one frame, or None if its strip says nothing"""
         small = cv2.resize(frame_bgr, self.size, interpolation=cv2.INTER_AREA)
         a = cv2.remap(small, *self.map_a, cv2.INTER_LINEAR).reshape(-1, 3).astype(np.float64)
         b = cv2.remap(small, *self.map_b, cv2.INTER_LINEAR).reshape(-1, 3).astype(np.float64)
@@ -99,7 +98,20 @@ class LensMatcher:
             if len(la) > 100 and np.corrcoef(np.log(la[:, 1]), np.log(lb[:, 1]))[0, 1] >= 0.5:
                 # pixel by pixel, as each pixel is the same direction in both lenses: half the scatter
                 # between frames of the ratio of the two medians
-                self.window.append(np.clip(np.median(lb / la, 0), *self.limit))
+                return np.clip(np.median(lb / la, 0), *self.limit)
+        return None
+
+    def update(self, frame_bgr):
+        """- feed one full-size frame; returns the smoothed back/front ratio per channel (BGR)"""
+        if not self.ok:
+            return self.last
+        r = self.measure(frame_bgr)
+        if r is not None:
+            self.window.append(r)
+        elif not self.window and self.start is not None:
+            first, self.start = self.start(), None
+            if first is not None:
+                self.last = first
         if self.window:
             self.last = np.median(np.array(self.window), 0)
         return self.last

@@ -124,13 +124,14 @@ def frame_size(info, scale=None):
     return (L.width, L.height) if info.kind == "video" else (L.width * 2, L.height)
 
 
-def grab_frame(info, t, lut=None, scale=None):
-    """- one BGR frame at time t; falls back to the CPU decoder"""
+def grab_frame(info, t, lut=None, scale=None, levels=None, keyframe=False):
+    """- one BGR frame at time t; falls back to the CPU decoder; levels: as in ffmpeg_cmd
+    - keyframe: the first keyframe from t on instead, decoding only that (9 grabs of 8K: 10 s -> 4 s)"""
     from .gpu import pick_decoder
     w, h = frame_size(info, scale)
     best = pick_decoder(info)
     for dec in dict.fromkeys([best, "cpu"]):
-        cmd = ffmpeg_cmd(info, t, None, None, lut, decoder=dec, scale=scale, frames=1)
+        cmd = ffmpeg_cmd(info, t, None, None, lut, decoder=dec, scale=scale, frames=1, levels=levels, keyframes=keyframe)
         res = subprocess.run(cmd, capture_output=True)
         if res.returncode == 0 and len(res.stdout) >= w * h * 3:
             return np.frombuffer(res.stdout[: w * h * 3], np.uint8).reshape(h, w, 3).copy()
@@ -478,6 +479,25 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
     if matcher is not None and not matcher.ok:
         log("Lens matching off: the mask covers the strip both lenses see.")
         matcher = None
+
+    def lens_start():
+        """- lens match for frames before the first one whose strip can be measured: the median of
+          small frames spread over the range (otherwise they stay uncorrected)"""
+        found = []
+        for t in np.linspace(start, end, 11)[1:-1]:
+            try:
+                r = matcher.measure(grab_frame(info, t, lut_path, scale=matcher.size, levels=lens_levels([0.0], t),
+                                                keyframe=True))
+            except RuntimeError:
+                continue
+            if r is not None:
+                found.append(r)
+        log(f"Lens matching: the first frame has something close to the camera where the lenses overlap; "
+            f"{len(found)} of 9 frames across the range give the start value.")
+        return np.median(found, 0) if found else None
+
+    if matcher is not None:
+        matcher.start = lens_start
 
     w, h = frame_size(info)
     fsize = w * h * 3
