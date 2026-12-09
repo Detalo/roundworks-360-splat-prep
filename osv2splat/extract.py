@@ -744,8 +744,8 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             log(f"Exposure correction applied: {st.min():+.2f} to {st.max():+.2f} stops.")
         if matcher is not None:
             med = np.median(rr, 0)
-            # med is the gain applied to the back lens: above 1 means it came out darker than the front
-            log(f"Back lens came out {abs(1 - 1 / med[1]) * 100:.1f} % {'darker' if med[1] > 1 else 'brighter'} "
+            # med is back / front; the back lens gets 1 / med
+            log(f"Back lens came out {abs(med[1] - 1) * 100:.1f} % {'brighter' if med[1] > 1 else 'darker'} "
                 f"than the front (median, green); "
                 f"range {rr[:, 1].min():.2f}–{rr[:, 1].max():.2f}. Corrected per frame.")
     return meta

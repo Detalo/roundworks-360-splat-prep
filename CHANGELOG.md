@@ -2,6 +2,21 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.4.0-beta.3 – pre-release
+
+Beta for testing, from the `beta/image-quality` branch. Includes everything from 1.4.0-beta.2.
+
+- **Steadier lens matching.** The back lens is compared with the front pixel by pixel in the strip
+  both lenses see, instead of comparing the two strips' medians, and frames where the two views of
+  the strip do not line up are left out: something close to the camera sits in a different place
+  for each lens. Such frames gave ratios of 1.8 to 2.4 and pulled the correction of a table-top
+  recording to the 25 % limit; it now corrects 5 % there, and the value moves half as much from
+  frame to frame. On a recording with fixed exposure, the back lens 5.7 % brighter than the front
+  on 614 COLMAP points both lenses saw, the remaining difference after matching stays within ±1 %.
+- The log said "darker" when the back lens came out brighter, and the other way round. The help
+  text no longer says the back lens is always the darker one: which lens is brighter varies
+  between recordings.
+
 ## 1.4.0-beta.2 – pre-release
 
 Beta for testing, from the `beta/image-quality` branch. Includes everything from 1.4.0-beta.1.

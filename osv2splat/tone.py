@@ -91,9 +91,15 @@ class LensMatcher:
         keep = (a.max(1) < 245) & (b.max(1) < 245) & (a.min(1) > 10) & (b.min(1) > 10)
         if keep.sum() > 100:
             la, lb = self.to_lin(a[keep] / 255.0), self.to_lin(b[keep] / 255.0)
-            ma, mb = np.median(la, 0), np.median(lb, 0)
-            if np.all(ma > 1e-4):
-                self.window.append(np.clip(mb / ma, *self.limit))
+            ok = np.all(la > 1e-4, 1) & np.all(lb > 1e-4, 1)
+            la, lb = la[ok], lb[ok]
+            # a near object in the strip sits in a different place for each lens (parallax): then the
+            # two views do not line up and say nothing about the lenses (correlation 0.1-0.35, ratios
+            # of 1.8-2.4); views that line up stay at 0.6-0.9
+            if len(la) > 100 and np.corrcoef(np.log(la[:, 1]), np.log(lb[:, 1]))[0, 1] >= 0.5:
+                # pixel by pixel, as each pixel is the same direction in both lenses: half the scatter
+                # between frames of the ratio of the two medians
+                self.window.append(np.clip(np.median(lb / la, 0), *self.limit))
         if self.window:
             self.last = np.median(np.array(self.window), 0)
         return self.last
