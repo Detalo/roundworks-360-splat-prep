@@ -173,6 +173,13 @@ mask[:, :1024] = 0            # the letterboxed preview's left half is masked
 half = tex.copy()
 half[:, :320] = smeared[:, :320]
 check("frames: masked part does not count", abs(Sharpness(vinfo, mask)(half) / Sharpness(vinfo, mask)(tex) - 1) < 0.05)
+from osv2splat.extract import _levels, level_commands  # noqa: E402
+cmds = level_commands(0, [0.0, 1.0, 2.0, 3.0], [0.1, 0.1, -0.05, -0.05])
+check("exposure before the LUT: a command only where the offset changes, halfway between frames",
+      len(cmds) == 1 and cmds[0].startswith("1.5000 ") and "gomin 0.000000" in cmds[0], cmds)
+# colorlevels takes a negative input black point as "find it in the frame"
+check("exposure before the LUT: levels stay within 0..1",
+      all(0 <= v <= 1 for o in (0.155, -0.155, 0.0) for v in _levels(o)))
 
 # 5. motion data from other cameras, built from their published formats
 import struct  # noqa: E402

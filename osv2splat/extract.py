@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -40,9 +41,33 @@ def _ff_escape(path: str) -> str:
     return p.replace(":", "\\:").replace("'", "\\'")
 
 
-def ffmpeg_cmd(info, start, end, rate, lut=None, decoder="cpu", scale=None, frames=None, keyframes=False):
+def _levels(offset):
+    """- colorlevels input/output points that add offset to every value; all within 0..1, because a
+      negative input black point means "find it in the frame" to colorlevels"""
+    return (0.0, 1 - offset, offset, 1.0) if offset >= 0 else (-offset, 1.0, 0.0, 1 + offset)
+
+
+def _level_pairs(offset):
+    return [(f"{c}{k}", f"{v:.6f}") for c in "rgb" for k, v in zip(("imin", "imax", "omin", "omax"), _levels(offset))]
+
+
+def level_commands(lens, graph_times, offsets):
+    """- sendcmd lines for one lens: each frame's offset, from halfway after the frame before
+      (the first frame's offset is set on the filter itself; unchanged offsets are left out)"""
+    out, last = [], offsets[0] if offsets else 0.0
+    for i in range(1, len(offsets)):
+        if abs(offsets[i] - last) < 5e-4:
+            continue
+        at = (graph_times[i - 1] + graph_times[i]) / 2
+        out.append(f"{at:.4f} " + ", ".join(f"colorlevels@l{lens} {k} {v}" for k, v in _level_pairs(offsets[i])) + ";")
+        last = offsets[i]
+    return out
+
+
+def ffmpeg_cmd(info, start, end, rate, lut=None, decoder="cpu", scale=None, frames=None, keyframes=False, levels=None):
     """- ffmpeg command that pipes raw BGR frames: both lenses side by side, or the plain video
-    - decoder: key of gpu.DECODERS; scale: output size (previews); keyframes: decode only those"""
+    - decoder: key of gpu.DECODERS; scale: output size (previews); keyframes: decode only those
+    - levels: per lens (offset, sendcmd file or None): added to the code values before the LUT"""
     from .gpu import DECODERS, lens_chain
     fps = f"fps={rate:.6f}," if rate else ""
     if info.kind == "video":
@@ -54,8 +79,12 @@ def ffmpeg_cmd(info, start, end, rate, lut=None, decoder="cpu", scale=None, fram
         # scaled grabs (previews): scale each lens first, so hstack and the LUT work on the small image
         # (thumbs of 132 s 8K with DJI's LUT: 37 s -> 6.5 s; differences of a few levels, previews only)
         per_lens = f",scale={scale[0] // 2}:{scale[1]}" if scale else ""
-        chain = (f"{lens_chain(decoder, l0.stream, fps, info.bit_depth)}{per_lens}[a];"
-                 f"{lens_chain(decoder, l1.stream, fps, info.bit_depth)}{per_lens}[b];"
+        lv = ["", ""]
+        for i, (offset, cmds) in enumerate(levels or []):
+            lv[i] = (",format=gbrp16le" + (f",sendcmd=f='{_ff_escape(cmds)}'" if cmds else "")
+                     + f",colorlevels@l{i}=" + ":".join(f"{k}={v}" for k, v in _level_pairs(offset)))
+        chain = (f"{lens_chain(decoder, l0.stream, fps, info.bit_depth)}{lv[0]}{per_lens}[a];"
+                 f"{lens_chain(decoder, l1.stream, fps, info.bit_depth)}{lv[1]}{per_lens}[b];"
                  "[a][b]hstack=inputs=2")
     if not scale:
         # full-size frames: 16-bit RGB until the end. Otherwise format=bgr24 makes ffmpeg turn the
@@ -415,7 +444,28 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             leveler = ExposureLeveler(expo, info.fps, start, end, float(opts.get("max_stops", 2.0)))
             lo, hi = leveler.spread(start, end)
             log(f"Exposure varies from {lo:+.1f} to {hi:+.1f} stops around the median in this range; "
-                f"evening out, at most ±{leveler.max:.1f} stops.")
+                f"evening out, at most ±{leveler.max:.1f} stops"
+                + (", in D-Log M before the LUT." if lut_path and info.colour_profile != "normal" else "."))
+    # with a LUT the exposure is evened out on the D-Log M values before it, as an offset in ffmpeg:
+    # on COLMAP points seen at 0.6+ stops apart the colours then differed by 7.1 levels, after the
+    # LUT (gamma 2.4) by 8.8, uncorrected by 11.0 (noise floor 4.3)
+    pre_lut = leveler is not None and lut_path is not None and info.colour_profile != "normal"
+    from .tone import DLOG_STOP
+    tmp = Path(tempfile.mkdtemp(prefix="roundworks-"))
+
+    def lens_levels(graph_times, origin):
+        """- per lens (first offset, sendcmd file) for frames at these filter-graph times, or None"""
+        if not pre_lut:
+            return None
+        out = []
+        for li in range(2):
+            offs = [DLOG_STOP * float(leveler.stops(origin + t)[li]) for t in graph_times]
+            lines = level_commands(li, graph_times, offs)
+            f = tmp / f"levels{li}.txt"
+            if lines:
+                f.write_text("\n".join(lines) + "\n")
+            out.append((offs[0] if offs else 0.0, str(f) if lines else None))
+        return out
     video = info.kind == "video"
     lenses = (0,) if video else g.lens_indices(opts.get("lenses"))
     if video:
@@ -461,8 +511,13 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             got += k
         return True
 
+    # times frames carry in the filter graph: seconds after the seek point, or n / rate after the fps filter
+    graph_times = ([t - start for t in kf_times] if kf_mode else
+                   [n / rate for n in range(int((end - start) * rate) + 2)])
+    main_levels = lens_levels(graph_times, start)
+
     def run(decoder):
-        cmd = ffmpeg_cmd(info, start, end, rate, lut_path, decoder=decoder, keyframes=kf_mode)
+        cmd = ffmpeg_cmd(info, start, end, rate, lut_path, decoder=decoder, keyframes=kf_mode, levels=main_levels)
         log("ffmpeg " + " ".join(cmd[1:]))
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         n = 0
@@ -546,14 +601,20 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             return None
         stops = leveler.stops(t) if leveler is not None else np.zeros(2)
         ratio = np.ones(3) if ratio is None else np.asarray(ratio, float)
+        fm.update(stops=[round(float(x), 3) for x in stops], lens_ratio_bgr=[round(float(x), 4) for x in ratio])
+        if pre_lut:   # ffmpeg already evened out the exposure
+            if matcher is None:
+                return None
+            stops = np.zeros(2)
         g0 = np.full(3, 2.0 ** stops[0])
         g1 = 2.0 ** stops[1] / ratio  # BGR
-        fm.update(stops=[round(float(x), 3) for x in stops], lens_ratio_bgr=[round(float(x), 4) for x in ratio])
         return [make_table(g0, lut_applied), make_table(g1, lut_applied)]
 
     def window_best(decoder, t0, t1, rate):
         """- (score, frame, time) of the sharpest frame between t0 and t1, every frame at up to rate"""
-        cmd = ffmpeg_cmd(info, t0, t1, rate, lut_path, decoder=decoder)
+        # a fraction of a second: one exposure for the whole window
+        lv = lens_levels([0.0], (t0 + t1) / 2)
+        cmd = ffmpeg_cmd(info, t0, t1, rate, lut_path, decoder=decoder, levels=lv)
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         best, n, buf = None, 0, bytearray(fsize)
         try:
@@ -649,6 +710,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             frames_meta.sort(key=lambda f: f["index"])
     finally:
         pool.shutdown(wait=True)
+        shutil.rmtree(tmp, ignore_errors=True)
 
     all_frames = ((prev or {}).get("frames", []) + frames_meta)
     meta = {

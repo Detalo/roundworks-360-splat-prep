@@ -29,6 +29,9 @@ def lin_to_dlog(x):
     return np.where(x <= 0.0078, 6.025 * x + 0.0929, np.log10(safe) * 0.256663 + 0.584555)
 
 
+DLOG_STOP = 0.256663 * np.log10(2)   # D-Log code values per stop on the log part (0.0773)
+
+
 def curves(lut_applied: bool):
     """- (to linear, from linear) for flat D-Log M or finished colours"""
     if lut_applied:

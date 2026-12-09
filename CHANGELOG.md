@@ -2,6 +2,20 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.4.0-beta.2 – pre-release
+
+Beta for testing, from the `beta/image-quality` branch. Includes everything from 1.4.0-beta.1.
+
+- **Exposure is evened out before the LUT.** With DJI's LUT (or your own) the exposure correction
+  now works on the D-Log M values, before the conversion, instead of on the finished colours. The
+  finished colours follow the LUT's tone curve, not the plain gamma the correction assumed, so it
+  took out only about a third of the change. Measured on COLMAP points of a recording whose
+  exposure moved by 2.6 stops: a point seen in frames 0.6 stops or more apart differed in colour by
+  11.2 levels without correction, 8.6 with the old one and 7.1 now (4.3 is the floor, between frames
+  of the same exposure). Frames take no longer. Normal colours and flat D-Log M stay as they were.
+- The D-Log curve the correction uses was checked on the same points: a curve measured from them
+  did no better, and the images show no darkening towards the edge of the lens.
+
 ## 1.4.0-beta.1 – pre-release
 
 Beta for testing, from the `beta/image-quality` branch.
