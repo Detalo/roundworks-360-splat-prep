@@ -185,6 +185,15 @@ check("white balance: a frame the camera made warmer (higher K) gets blue back a
 check("white balance: no value no change, far-off values limited to the fitted range",
       not c3.any() and np.allclose(c4, [-40 * WB_STOPS_PER_MIRED, 0, 40 * WB_STOPS_PER_MIRED])
       and WhiteBalanceLeveler(np.array([5000.0, np.nan]), 1.0, 1, 2).kelvin is None, f"{c3} {c4}")
+from osv2splat.material import _result, still_ends  # noqa: E402
+tt = np.arange(0, 20, 0.1)
+check("recording check: standing still at the start and end found in whole seconds",
+      still_ends(tt, (tt >= 4.3) & (tt < 15.5)) == (4.0, 3.0) and still_ends(tt, tt < 0) == (0.0, 0.0),
+      f"{still_ends(tt, (tt >= 4.3) & (tt < 15.5))}")
+rr = _result([{"status": s, "key": k} for s, k in (("good", "a"), ("problem", "b"), ("tip", "c"))], (4.0, 16.0))
+check("recording check: problems first, counted per status",
+      [c["key"] for c in rr["checks"]] == ["b", "c", "a"] and rr["summary"] == {"problem": 1, "tip": 1, "good": 1}
+      and rr["range"] == [4.0, 16.0], f"{rr}")
 # colorlevels takes a negative input black point as "find it in the frame"
 check("exposure before the LUT: levels stay within 0..1",
       all(0 <= v <= 1 for o in (0.155, -0.155, 0.0) for v in _levels(o)))

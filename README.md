@@ -45,6 +45,8 @@ An `.OSV` stores more than the picture. For every video frame the camera records
 
 COLMAP's result is checked too: an implausible camera rig is solved again with the factory geometry, a model that falls apart is retried with the other mapper, a step that fails on the GPU runs again on the CPU, and doubtful points are removed before training.
 
+**Recording check:** when you open a recording, Roundworks checks what the file says about it (resolution, colour profile, exposure and white balance, noise, blur from turning, how much you walked) and says what to film differently next time, then shows what it set up from the file.
+
 ## Built for long sessions
 
 - **Time estimate before you start**, learned from every run on your computer, and the time left while it runs.
@@ -109,7 +111,7 @@ Ordinary videos from a phone or action cam work too, but much of what Roundworks
 | Mask below the horizon, **Auto mask** (experimental) | yes | paint the mask by hand |
 | Exposure and white balance evened out, back lens matched to front | yes, from ISO, shutter and white balance in the file | – |
 | Colour profile read from the file | yes | – (normal colours are chosen) |
-| Recording details (ⓘ: ISO, shutter, white balance) | yes | – |
+| Recording check | all points, with the camera's settings | source, resolution, length |
 | Frames taken while standing still left out | yes, from the accelerometer | – |
 | Frame source *By movement* | yes | only with the camera's motion data (GoPro, phones with Google's format; not tested) |
 | Pose check against the camera's own orientation | yes | only with motion data (not tested) |

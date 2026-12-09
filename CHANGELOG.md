@@ -2,6 +2,29 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.5.0-beta.2 – pre-release
+
+Beta for testing, from the `beta/white-balance` branch. Includes everything from 1.5.0-beta.1.
+
+- **Recording check.** A newly opened recording is checked first, in two steps. **Material:** what
+  the file says about the recording, each point marked good, could be better, or a problem, with
+  what to film differently next time: lens calibration, resolution, length, colour profile,
+  exposure and white balance (locked or automatic, and how much they changed), noise (the ISO most
+  of the time), blur from turning (the share of keyframes blurred by more than 1.5 px, worked out
+  from the camera's motion data and the shutter time, and how fast the fastest turns were) and
+  movement (how much of the time you walked, from the accelerometer). Plain videos get source,
+  resolution and length; a 2:1 export is flagged, with a pointer to the `.OSV`. It reads only what
+  the file records and decodes no video, so it takes a second or two. **Settings:** what was set
+  up from the file (colour, evening out of exposure and white balance), the range, with an offer
+  to leave out standing still at the start and end of a walk, and whether the mask is painted
+  yet. The **Check** button in the bar opens it again and counts the points to improve; it can be
+  switched off for every recording that opens. It replaces the ⓘ details popover: everything the
+  file records is now at the foot of the first step.
+- **Tidier settings.** COLMAP and Training fold away (folded at first), Frames, Picture and Views
+  can be folded too; a folded section shows in one line what is set, or a warning from it. The
+  colour profile tip and the advice to lock exposure and white balance moved into the recording
+  check, and the switch is called **Even out exposure and white balance**.
+
 ## 1.5.0-beta.1 – pre-release
 
 Beta for testing, from the `beta/white-balance` branch.

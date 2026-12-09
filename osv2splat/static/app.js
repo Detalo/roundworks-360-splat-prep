@@ -607,8 +607,8 @@ async function openPath(path, { quiet = false } = {}) {
       $("colour").dispatchEvent(new Event("change", { bubbles: true }));
     }
     print.dataset.state = "ready";
-    $("btn-info").hidden = info.kind === "video";
-    details.path = null;  // new file: read its details again on next open
+    $("btn-check").hidden = false;
+    if (isNew) { check.path = check.data = check.detailsPath = null; setCheckCount(null); }
     print.dataset.tool = state.tool;
     const tr = $("time");
     tr.disabled = false; tr.max = info.duration.toFixed(1);
@@ -638,6 +638,8 @@ async function openPath(path, { quiet = false } = {}) {
     updateRunButton();
     saveLocal();
     checkExposure(info.path, isNew && !quiet);
+    if (isNew && !quiet && localStorage.getItem(LS + ":autocheck") !== "0") openCheck();
+    else loadCheck(info.path).catch(() => {});   // the count on the Check button
   } catch (e) {
     if (seq !== openSeq) return;
     prepEnd(false);
@@ -651,25 +653,28 @@ async function openPath(path, { quiet = false } = {}) {
   }
 }
 
+function exposureChanges(r) {
+  return [r.varies && `exposure by ${r.range_stops.toFixed(1)} stops`,
+    r.wb_varies && `white balance between ${nf.format(r.wb_min)} and ${nf.format(r.wb_max)} K`].filter(Boolean).join(" and ");
+}
 // A newly opened recording with constant exposure and white balance gets "Even out exposure and white
 // balance" switched off; one where either changes gets it switched on. The user can change it afterwards.
 async function checkExposure(path, preset) {
   const note = $("exposure-note");
   note.textContent = "";
+  state.exposure = null;   // the recording check reads it: never another recording's
   let r;
   try { r = await api("/api/exposure", { path }); } catch (_) { return; }
   if (!state.info || state.info.path !== path || !r.data) return;
+  state.exposure = r;
   if (preset) {
     $("match-exposure").checked = r.varies || r.wb_varies;
     saveLocal();
   }
-  const changed = [r.varies && `exposure by ${r.range_stops.toFixed(1)} stops`,
-    r.wb_varies && `white balance between ${nf.format(r.wb_min)} and ${nf.format(r.wb_max)} K`].filter(Boolean);
-  // the correction leaves a part: on COLMAP points 7.1 levels apart instead of 4.3 with locked exposure
-  note.textContent = changed.length
-    ? `The camera changed ${changed.join(" and ")} in this recording` +
-      (r.range_stops > 2 ? "; the exposure correction evens out up to ±2 stops." : ".") +
-      " Evening out takes away much of it, not all: for the most even colours, lock ISO, shutter and white balance in the camera's PRO mode."
+  const changed = exposureChanges(r);
+  // advice to lock them in the camera: in the recording check
+  note.textContent = changed
+    ? `The camera changed ${changed} in this recording` + (r.range_stops > 2 ? "; exposure is evened out up to ±2 stops." : ".")
     : "Exposure and white balance stay the same through this recording, so evening them out is not needed.";
 }
 
@@ -788,6 +793,7 @@ async function refreshEstimate() {
 }
 function toolInfo(key) { return state.status && state.status.tools[key]; }
 function updateNotes() {
+  queueMicrotask(updateFolds);   // after the notes: a folded section shows a warning among them
   const preset = segValue("preset");
   const pr = state.status && state.status.presets[preset];
   if (pr) $("preset-note").textContent = `${pr.views / 2} pinhole views per lens, ${pr.fov}° each.`;
@@ -1871,16 +1877,173 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-/* ---------------------------------------------------------------- recording details */
-// - popover with camera settings read from the file
-const details = { path: null, el: $("details") };
+/* ---------------------------------------------------------------- recording check */
+// - a dialog in two steps when a recording is opened: what the file says about the material, with
+//   advice for the next recording (server: material.py), then what was set up from it
+// - the Check button in the bar opens it again and counts the points to improve
+const check = { path: null, data: null, detailsPath: null, step: 1, el: $("check") };
+const CHECK_MARK = {
+  good: ["Good", '<path d="M5.5 10.5 8.5 13.5 14.5 7"/>'],
+  tip: ["Could be better", '<path d="M10 5.5v5.25M10 14.25v.25"/>'],
+  problem: ["Problem", '<path d="m6.75 6.75 6.5 6.5M13.25 6.75l-6.5 6.5"/>'],
+};
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-function placeDetails() {
-  const r = $("btn-info").getBoundingClientRect();
-  const w = details.el.offsetWidth || 440;
-  details.el.style.left = `${Math.max(12, Math.min(r.left, innerWidth - w - 12))}px`;
-  details.el.style.top = `${r.bottom + 6}px`;
+function setCheckCount(r) {
+  const b = $("btn-check"), c = $("check-count");
+  const n = r ? r.summary.problem + r.summary.tip : 0;
+  c.hidden = !n;
+  c.textContent = n;
+  if (r && r.summary.problem) b.dataset.alert = "error"; else if (n) b.dataset.alert = "warn"; else delete b.dataset.alert;
 }
+async function loadCheck(path) {
+  if (check.path === path && check.data) return check.data;
+  const r = await api("/api/check", { path });
+  if (!state.info || state.info.path !== path) return null;
+  check.path = path;
+  check.data = r;
+  setCheckCount(r);
+  return r;
+}
+function checkSkeleton() {
+  $("check-verdict").textContent = "Reading what the file records …";
+  const list = $("check-list");
+  list.setAttribute("aria-busy", "true");
+  list.replaceChildren(...Array.from({ length: 6 }, () => {
+    const li = document.createElement("li");
+    li.className = "check-row skel";
+    li.innerHTML = '<i class="mark"></i><span class="sk"></span>';
+    return li;
+  }));
+}
+function renderCheck(r) {
+  const s = r.summary;
+  $("check-verdict").textContent = s.problem
+    ? `${plural(s.problem, "problem", "problems")}${s.tip ? ` and ${plural(s.tip, "point", "points")} to improve` : ""}.`
+    : s.tip ? `Usable. ${plural(s.tip, "point", "points")} could be better next time.` : "Good material for a splat.";
+  const list = $("check-list");
+  list.removeAttribute("aria-busy");
+  list.replaceChildren(...r.checks.map((c) => {
+    const li = document.createElement("li");
+    li.className = "check-row";
+    li.dataset.status = c.status;
+    const [label, path] = CHECK_MARK[c.status];
+    li.innerHTML = `<i class="mark" role="img" aria-label="${label}" title="${label}"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">${path}</svg></i>`;
+    const body = document.createElement("div");
+    body.className = "check-body";
+    const head = document.createElement("p");
+    head.className = "check-head";
+    const t = document.createElement("b");
+    t.textContent = c.title;
+    const f = document.createElement("span");
+    f.textContent = c.found;
+    head.append(t, f);
+    body.append(head);
+    if (c.advice) {
+      const p = document.createElement("p");
+      p.className = "check-advice";
+      p.innerHTML = "<b>Next time:</b> ";
+      p.append(c.advice);
+      body.append(p);
+    }
+    li.append(body);
+    return li;
+  }));
+}
+function setupRow(label, ...content) {
+  const li = document.createElement("li");
+  const b = document.createElement("b");
+  b.textContent = label;
+  const d = document.createElement("div");
+  d.append(...content);
+  li.append(b, d);
+  return li;
+}
+function renderSetup() {
+  const info = state.info, rows = [];
+  const col = $("colour");
+  rows.push(setupRow("Colour", col.options[col.selectedIndex].text
+    + (["dlog", "normal"].includes(info.colour_profile) ? ", as the file says" : "")));
+  if (info.kind !== "video" && state.exposure && state.exposure.data) {
+    const changed = exposureChanges(state.exposure);
+    rows.push(setupRow("Exposure and white balance", !changed
+      ? "They stay the same through the recording: nothing to even out."
+      : `${$("match-exposure").checked ? "Evened out" : "Not evened out (switched off)"}: the camera changed ${changed}.`));
+  }
+  const o = readOptions(), rg = check.data && check.data.range;
+  const own = (o.start != null && o.start > 0) || o.end != null;
+  if (rg && !own) {
+    const l = document.createElement("label");
+    l.className = "check";
+    l.innerHTML = '<input type="checkbox" id="setup-trim" checked> ';
+    l.append(`Leave out standing still: use ${fmtTime(rg[0], 0)} – ${fmtTime(rg[1], 0)}`);
+    rows.push(setupRow("Range", l));
+  } else {
+    rows.push(setupRow("Range", own ? `${fmtTime(o.start || 0, 0)} – ${o.end != null ? fmtTime(o.end, 0) : "the end"}, as set`
+      : `The whole recording, ${fmtTime(info.duration, 0)}`));
+  }
+  const m = maskFraction();
+  rows.push(setupRow("Mask", m > 0.001 ? `Already painted for this recording: ${Math.round(m * 100)} % of the picture.`
+    : info.kind === "video" ? "Not painted yet. Paint over anything that moves with the camera."
+      : "Not painted yet. Paint over yourself and the stick in the preview, or let the Mask below button cover everything under the horizon."));
+  $("setup-list").replaceChildren(...rows);
+}
+function showCheckStep(n) {
+  check.step = n;
+  $("check-material").hidden = n !== 1;
+  $("check-setup").hidden = n !== 2;
+  for (const i of [1, 2]) {
+    if (i === n) $(`check-step-${i}`).setAttribute("aria-current", "step"); else $(`check-step-${i}`).removeAttribute("aria-current");
+  }
+  $("check-back").hidden = n !== 2;
+  $("check-next").textContent = n === 1 ? "Next" : "Done";
+  if (n === 2) renderSetup();
+}
+async function openCheck() {
+  const info = state.info;
+  if (!info) return;
+  $("check-file").textContent = `${info.path.split(/[\\/]/).pop()} · ${fmtTime(info.duration, 0)}`;
+  $("check-more").hidden = info.kind === "video";
+  if (check.detailsPath !== info.path) $("check-more").open = false;
+  showCheckStep(1);
+  if (!check.el.open) check.el.showModal();
+  if (!(check.path === info.path && check.data)) checkSkeleton();
+  try {
+    const r = await loadCheck(info.path);
+    if (r) renderCheck(r);
+  } catch (e) {
+    $("check-verdict").textContent = `Could not check the recording: ${e.message}`;
+    $("check-list").removeAttribute("aria-busy");
+    $("check-list").replaceChildren();
+  }
+}
+$("btn-check").addEventListener("click", openCheck);
+$("check-back").addEventListener("click", () => showCheckStep(1));
+$("check-next").addEventListener("click", () => {
+  if (check.step === 1) return showCheckStep(2);
+  const trim = $("setup-trim");
+  if (trim && trim.checked && check.data && check.data.range) {
+    $("start").value = fmtTime(check.data.range[0], 0);
+    $("end").value = fmtTime(check.data.range[1], 0);
+    onOptionsChanged();
+  }
+  check.el.close();
+});
+$("check-auto").checked = localStorage.getItem(LS + ":autocheck") !== "0";
+$("check-auto").addEventListener("change", (e) => localStorage.setItem(LS + ":autocheck", e.target.checked ? "1" : "0"));
+// "Everything the file records": the camera settings and lens data, read when first opened
+$("check-more").addEventListener("toggle", async (e) => {
+  if (!e.target.open || !state.info) return;
+  const path = state.info.path, el = $("check-details");
+  if (check.detailsPath === path) return;
+  el.replaceChildren(Object.assign(document.createElement("p"), { className: "loading", textContent: "Reading the recording's settings …" }));
+  try {
+    const d = await api("/api/details", { path });
+    if (state.info && state.info.path === path) { renderDetails(d, el); check.detailsPath = path; }
+  } catch (err) {
+    el.firstChild.textContent = `Could not read the details: ${err.message}`;
+  }
+});
 
 function dl(rows) {
   const list = document.createElement("dl");
@@ -1913,8 +2076,7 @@ function setting(sm, unitWord) {
   }
   return span;
 }
-function renderDetails(d) {
-  const el = details.el;
+function renderDetails(d, el) {
   el.replaceChildren();
   const f = d.file, v = d.video, c = d.camera;
   const when = f.recorded ? new Date(f.recorded).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : null;
@@ -1936,13 +2098,6 @@ function renderDetails(d) {
       ["Both lenses", c.lenses_same_share >= 0.999 ? "always the same ISO and shutter"
         : `same ISO and shutter in ${Math.round(c.lenses_same_share * 100)} % of frames`],
     ]));
-    const auto = [c.iso, c.shutter].some((x) => x && !x.fixed);
-    const advice = document.createElement("p");
-    advice.className = "advice";
-    advice.textContent = auto
-      ? `Exposure was automatic. The tool evens this out (Frames → Even out exposure and white balance), but splats come out cleaner when ISO and shutter are locked in the camera's manual (PRO) mode${c.wb && !c.wb.fixed ? ", with a fixed white balance" : ""}.`
-      : (c.wb && !c.wb.fixed ? "Exposure was locked. White balance was automatic; the tool evens out part of its colour shift, but locking it keeps colours the same in every frame." : "ISO, shutter and white balance were all locked: ideal for splats.");
-    sec.append(advice);
     el.append(sec);
   } else {
     el.append(section("Exposure and colour", dl([["Settings", "not found in this file"]])));
@@ -1953,25 +2108,6 @@ function renderDetails(d) {
   if (c && c.imu_per_frame) lensRows.push(["Motion sensor", `${c.imu_per_frame} orientation samples per frame`]);
   el.append(section("Lenses and sensors", dl(lensRows)));
 }
-
-details.el.addEventListener("toggle", async (e) => {
-  if (e.newState !== "open" || !state.info) return;
-  placeDetails();
-  const path = state.info.path;
-  if (details.path === path) return;
-  details.el.replaceChildren();
-  const wait = document.createElement("p");
-  wait.className = "loading";
-  wait.textContent = "Reading the recording's settings…";
-  details.el.append(wait);
-  try {
-    const d = await api("/api/details", { path });
-    if (state.info && state.info.path === path) { renderDetails(d); details.path = path; placeDetails(); }
-  } catch (err) {
-    wait.textContent = `Could not read the details: ${err.message}`;
-  }
-});
-addEventListener("resize", () => { if (details.el.matches(":popover-open")) placeDetails(); });
 
 /* ---------------------------------------------------------------- help (i buttons) */
 // - one shared popover; texts are fixed HTML written below
@@ -2005,7 +2141,7 @@ const HELP = [
     "<b>Every frame:</b> decodes the whole video. Any frame rate, with the sharpest of several candidates kept.",
     "<b>By movement:</b> uses the motion data the camera records (Osmo 360). While walking, <b>Per second</b> frames per second; while standing none; while turning one per 30° (an ordinary camera: 15°), also between keyframes. For very fast turns. Decodes the whole video, so it is slower, and the frames between keyframes are a little softer.",
     "<b>Auto:</b> keyframes up to one per second, every frame above that. With the camera's motion data (Osmo 360), keyframes taken while you stood still are left out: the same spot adds nothing, and it saves COLMAP time. Where the camera turns more than 30° between two keyframes, frames are added in between, so the views still overlap."]],
-  ["#match-exposure", "Even out exposure and white balance over time", [
+  ["#match-exposure", "Even out exposure and white balance", [
     "Auto exposure changes the shutter a lot during a walk, so the same wall looks brighter or darker depending on where the camera pointed. Auto white balance shifts its colour the same way.",
     "The file records ISO, shutter and white balance for every frame. Each frame is brought to the median exposure of the chosen range, at most ±2 stops, and its colour shift from the white balance is taken out. The preview stays uncorrected.",
     "This takes away much of the difference, not all of it: locking exposure and white balance in the camera gives the most even colours.",
@@ -2129,6 +2265,53 @@ for (const [anchor, title, paras] of HELP) {
     head.append(text.textContent.trim(), i);
   } else host.append(i);
 }
+
+/* ---------------------------------------------------------------- foldable settings sections */
+// - a section's title folds it away; folded, it shows in one line what is set, or a warning from
+//   its notes. Remembered per section; COLMAP and Training start folded.
+const FOLD_SUM = {
+  Frames: () => `${optText("frame-source")} · ${$("fps").value} per second`,
+  Picture: () => optText("colour") + ($("match-exposure").checked && document.body.dataset.kind !== "video" ? " · evened out" : ""),
+  Views: () => (document.body.dataset.kind === "video" ? "" : `${segText("lenses")} · ${segText("preset")} · `) + `${$("size").value} px`,
+  COLMAP: () => `${optText("mapper")} · ${optText("matcher")}${$("pose-check").checked ? " · pose check" : ""}`,
+  Training: () => `${optText("trainer")} · ${nf.format(Number($("steps").value) || 0)} steps`,
+};
+function optText(id) {
+  const s = $(id);
+  return s.options[s.selectedIndex].text.replace(/\s*\(.*\)$/, "");
+}
+function segText(id) {
+  const b = document.querySelector(`#${id} [aria-checked=true]`);
+  return b ? b.textContent : "";
+}
+function updateFolds() {
+  for (const el of document.querySelectorAll(".fold-sum")) {
+    const bad = el.closest("fieldset").querySelector(".note .bad");
+    el.classList.toggle("bad", !!bad);
+    el.textContent = bad ? bad.textContent : FOLD_SUM[el.dataset.name]();
+  }
+}
+for (const fs of document.querySelectorAll("fieldset[data-fold]")) {
+  const lg = fs.querySelector("legend");
+  const name = lg.firstChild.textContent.trim();
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "fold";
+  const sum = document.createElement("span");
+  sum.className = "fold-sum";
+  sum.dataset.name = name;
+  btn.append(lg.firstChild, sum);
+  lg.prepend(btn);
+  const key = `${LS}:fold:${name}`;
+  const set = (open) => { fs.toggleAttribute("data-folded", !open); btn.setAttribute("aria-expanded", String(open)); };
+  set((localStorage.getItem(key) || fs.dataset.fold) === "open");
+  btn.addEventListener("click", () => {
+    const open = fs.hasAttribute("data-folded");
+    set(open);
+    localStorage.setItem(key, open ? "open" : "closed");
+  });
+}
+updateFolds();
 
 /* ---------------------------------------------------------------- update from a release zip */
 // - the zip goes to the server, which says what it holds; installing restarts the server,

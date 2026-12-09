@@ -544,6 +544,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, thumbs.get(get_info(b["path"]), b.get("lut")).status())
             if u.path == "/api/exposure":
                 return self._send(200, exposure_summary(b["path"]))
+            if u.path == "/api/check":
+                info = get_info(b.get("path"))   # checks the path; the probe is cached
+                key = ("check", info.path)
+                with _cache_lock:
+                    hit = _details_cache.get(key)
+                if hit is None:
+                    from .material import assess
+                    hit = assess(info)
+                    with _cache_lock:
+                        _details_cache[key] = hit
+                return self._send(200, hit)
             if u.path == "/api/plan":
                 info = get_info(b["path"])
                 return self._send(200, plan(check_options(b, info.duration, info.fps)))
