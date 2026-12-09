@@ -145,6 +145,11 @@ KF_REPLACE_BELOW = 0.7  # a keyframe less sharp than this share of the keyframes
 KF_MIN_GAIN = 1.15      # ... and is replaced only by a frame at least this much sharper
 KF_WINDOW = 0.25        # seconds on either side of it that are searched
 KF_WINDOW_FPS = 30      # frames per second decoded there
+# a keyframe the camera's turning blurs by more than this (pixels in the views, from the motion data
+# and the shutter) is swapped for the calmest frame within KF_WINDOW s, if that one blurs a third less;
+# the motion data orders frames by sharpness well once the blur differs by a pixel or more
+# (Spearman -0.77), below that compression decides (-0.05)
+KF_TURN_BLUR = 1.5
 TURN_WINDOW = 0.15      # a frame added in a turn: the sharpest within this many seconds of the moment
 
 
@@ -630,11 +635,12 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
         g1 = 2.0 ** stops[1] / ratio  # BGR
         return [make_table(g0, lut_applied), make_table(g1, lut_applied)]
 
-    def window_best(decoder, t0, t1, rate):
-        """- (score, frame, time) of the sharpest frame between t0 and t1, every frame at up to rate"""
+    def window_best(decoder, t0, t1, rate, frames=None):
+        """- (score, frame, time) of the sharpest frame between t0 and t1, every frame at up to rate
+        - t1 and rate None, frames 1: just the frame at t0"""
         # a fraction of a second: one exposure for the whole window
-        lv = lens_levels([0.0], (t0 + t1) / 2)
-        cmd = ffmpeg_cmd(info, t0, t1, rate, lut_path, decoder=decoder, levels=lv)
+        lv = lens_levels([0.0], t0 if t1 is None else (t0 + t1) / 2)
+        cmd = ffmpeg_cmd(info, t0, t1, rate, lut_path, decoder=decoder, frames=frames, levels=lv)
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         best, n, buf = None, 0, bytearray(fsize)
         try:
@@ -644,7 +650,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
                 frame = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
                 s = score(frame)
                 if best is None or s > best[0]:
-                    best = (s, frame.copy(), t0 + n / rate)
+                    best = (s, frame.copy(), t0 + n / (rate or info.fps))
                 n += 1
         finally:
             if proc.poll() is None:
@@ -653,6 +659,32 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
         decoded[0] += n
         return best
 
+    def turn_blurred(times, skip):
+        """- {keyframe position: (time, blur) of the calmest frame near it} for the keyframes the camera's
+          turning blurs by more than KF_TURN_BLUR (motion data x shutter); empty without that data
+        - notes each keyframe's predicted blur in frames_meta as blur_px"""
+        from .motion import turn_blur
+        from .osv import read_shutter
+        att = None if video else movement(info)
+        shutter = None if att is None else read_shutter(info)
+        if shutter is None:
+            return {}
+        focal = max(m.view.focal for m in maps)
+        hw = int(KF_WINDOW * info.fps)
+        out = {}
+        for i, t in enumerate(times):
+            cand = np.array([t + d / info.fps for d in range(-hw, hw + 1) if start <= t + d / info.fps < end])
+            sh = shutter[np.clip(np.round(cand * info.fps).astype(int), 0, len(shutter) - 1)]
+            b = turn_blur(att, cand, sh, focal, info.fps)
+            kb = b[np.argmin(np.abs(cand - t))]
+            if not np.isfinite(kb):
+                continue
+            frames_meta[i]["blur_px"] = round(float(kb), 2)
+            j = int(np.nanargmin(b))
+            if i not in skip and kb > KF_TURN_BLUR and b[j] <= kb * 2 / 3:
+                out[i] = (float(cand[j]), float(b[j]))
+        return out
+
     def replace_blurred(decoder):
         """- keyframes clearly less sharp than the keyframes around them are swapped for the
           sharpest frame within KF_WINDOW s, decoded just there (turning, a door, a jolt)"""
@@ -660,15 +692,46 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
         sharp = [f["sharpness"] for f in frames_meta]
         from .posecheck import blurred
         flagged = sorted(blurred(list(range(len(sharp))), dict(enumerate(sharp)), KF_REPLACE_BELOW))
-        if not flagged:
+        turning = turn_blurred(times, set(flagged))
+        if not flagged and not turning:
             return 0
         rate = min(info.fps, KF_WINDOW_FPS)
+
+        def swap(i, got):
+            s, frame, t = got
+            fm = frames_meta[i]
+            ratio = fm.get("lens_ratio_bgr")   # keep the smoothed lens match of the keyframe
+            fm.update(time=round(t, 3), sharpness=round(s, 1), keyframe=round(times[i], 3))
+            write(fm["index"], frame, brightness(fm, t, ratio))
+
+        swapped = 0
+        if turning:
+            log(f"Frames: {len(turning)} keyframe(s) blurred by the camera turning (over {KF_TURN_BLUR:g} px); "
+                f"trying the calmest frame within ±{KF_WINDOW:g} s of each.")
+        for k, (i, (tc, bc)) in enumerate(sorted(turning.items())):
+            progress(0.999, f"Calmer frame for keyframe {k + 1} of {len(turning)}")
+            try:
+                # seek a little before it: the first frame from there on is that one
+                got = window_best(decoder, tc - 0.3 / info.fps, None, None, frames=1)
+            except RuntimeError as e:
+                log(f"Could not read the frame at {tc:.2f} s: {e}")
+                continue
+            # frames between keyframes are compressed harder, so only a clear gain is worth it
+            if got is None or got[0] < sharp[i] * KF_MIN_GAIN:
+                continue
+            swap(i, (got[0], got[1], tc))
+            frames_meta[i]["blur_px"] = round(bc, 2)
+            swapped += 1
+        if turning:
+            log(f"Frames: replaced {swapped} of them with a calmer frame nearby." if swapped else
+                "Frames: no calmer frame near them was sharper; those keyframes stay.")
+        if not flagged:
+            return swapped
+        before = swapped
         log(f"Frames: {len(flagged)} keyframe(s) blurred compared with the ones around them; "
             f"looking for a sharper frame within ±{KF_WINDOW:g} s of each.")
-        swapped = 0
         for k, i in enumerate(flagged):
             progress(0.999, f"Sharper frame for blurred keyframe {k + 1} of {len(flagged)}")
-            fm = frames_meta[i]
             try:
                 got = window_best(decoder, max(start, times[i] - KF_WINDOW), min(end, times[i] + KF_WINDOW), rate)
             except RuntimeError as e:
@@ -677,12 +740,9 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             # frames between keyframes are compressed harder, so only a clear gain is worth it
             if got is None or got[0] < sharp[i] * KF_MIN_GAIN:
                 continue
-            s, frame, t = got
-            ratio = fm.get("lens_ratio_bgr")   # keep the smoothed lens match of the keyframe
-            fm.update(time=round(t, 3), sharpness=round(s, 1), keyframe=round(times[i], 3))
-            write(fm["index"], frame, brightness(fm, t, ratio))
+            swap(i, got)
             swapped += 1
-        log(f"Frames: replaced {swapped} of them with a sharper frame nearby." if swapped else
+        log(f"Frames: replaced {swapped - before} of them with a sharper frame nearby." if swapped > before else
             "Frames: no clearly sharper frame near them; the keyframes stay.")
         return swapped
 

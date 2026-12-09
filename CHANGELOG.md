@@ -2,6 +2,24 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.4.0-beta.5 – pre-release
+
+Beta for testing, from the `beta/image-quality` branch. Includes everything from 1.4.0-beta.4.
+
+- **Keyframes blurred by turning are swapped.** With the camera's motion data and shutter time
+  (Osmo 360), the blur each keyframe gets from the camera turning is worked out: turn rate × shutter
+  × focal length, in pixels of the views. A keyframe blurred by more than 1.5 px is swapped for the
+  calmest frame within ±0.25 s, if that one blurs a third less and its sharpness score is at least
+  15 % higher. Only that one frame is decoded. Until now a keyframe was only swapped when it was
+  clearly less sharp than the keyframes around it, which misses blur that lasts a few seconds.
+- Measured on every frame of three recordings: once the blur differs by a pixel or more, the motion
+  data orders frames by sharpness well (Spearman −0.77); below that, compression decides. On a
+  daylight walk (shutter 1/250 to 1/5000 s) the old rule found none of the 5 keyframes over 1.5 px;
+  3 are now swapped (blur 1.6–3.2 px → 0.2–0.6 px), in about 5 s. At 1/640 s and faster nothing
+  changes. The same walk at 1/100 s, as indoors or in the evening, would put 80 % of the keyframes
+  over 1.5 px, with a frame at 0.9 px (median) within a quarter of a second.
+- Each frame's predicted blur is kept in `views.json` as `blur_px`.
+
 ## 1.4.0-beta.4 – pre-release
 
 Beta for testing, from the `beta/image-quality` branch. Includes everything from 1.4.0-beta.3.

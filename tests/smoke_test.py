@@ -197,6 +197,12 @@ check("lens match: frames before the first measurable one get the start value, a
       abs(r[1] - 1.04) < 1e-9 and lm.start is None, f"{r[1]:.4f}")
 r = lm.update(np.hstack([strip, brighter]))
 check("lens match: back lens 6 % brighter is measured as 1.06", abs(r[1] - 1.06) < 0.01, f"{r[1]:.4f}")
+from osv2splat.motion import Attitude, axis_angle_matrix, turn_blur  # noqa: E402
+ts = np.arange(0, 2, 1 / 50)
+spin = Attitude("test", ts, [axis_angle_matrix([0, 1.0 * x, 0]) for x in ts])   # turning at 1 rad/s
+b = turn_blur(spin, [0.5, 1.0, 5.0], [0.01, 0.002, 0.01], 800, 50)
+check("turn blur: 1 rad/s for 1/100 s at 800 px focal is 8 px, 1/500 s 1.6 px, none outside the data",
+      abs(b[0] - 8) < 0.01 and abs(b[1] - 1.6) < 0.01 and np.isnan(b[2]), str(b))
 
 # 5. motion data from other cameras, built from their published formats
 import struct  # noqa: E402
