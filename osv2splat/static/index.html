@@ -54,7 +54,10 @@
           <p class="empty-title">Open an Osmo 360 recording</p>
           <p class="empty-text">The two fisheye lenses are shown here as one 360° frame. Paint over yourself and anything else that should not end up in the splat.</p>
           <p class="empty-text">Ordinary videos from a phone or action cam (MP4, MOV) open too.</p>
-          <button class="btn btn-primary" type="button" id="btn-open-empty">Open…</button>
+          <div class="empty-actions">
+            <button class="btn btn-primary" type="button" id="btn-open-empty">Open…</button>
+            <button class="btn btn-quiet" type="button" data-guide>How to film for a splat</button>
+          </div>
         </div>
         <div class="print-loading" id="print-loading" hidden>Reading frame…</div>
         <div class="thumb-note" aria-hidden="true">Preview · loading the exact frame</div>
@@ -106,6 +109,19 @@
         <div class="grid2">
           <label class="field">Start <input type="text" id="start" class="num" placeholder="0:00" inputmode="decimal"></label>
           <label class="field">End <input type="text" id="end" class="num" placeholder="end" inputmode="decimal"></label>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Quality</legend>
+        <div class="seg seg-full" role="radiogroup" aria-label="Quality" id="quality">
+          <button type="button" role="radio" aria-checked="false" data-value="quick">Quick test</button>
+          <button type="button" role="radio" aria-checked="true" data-value="standard">Standard</button>
+          <button type="button" role="radio" aria-checked="false" data-value="best">Best</button>
+        </div>
+        <div class="quality-foot">
+          <p class="note" id="quality-note"></p>
+          <button type="button" class="btn btn-quiet btn-sm" id="btn-reset" hidden title="Every setting back to how Roundworks starts, apart from the recording, project folder, range, colours and trainer">Reset settings</button>
         </div>
       </fieldset>
 
@@ -231,6 +247,7 @@
           <label class="check"><input type="checkbox" name="stage" value="colmap" checked> COLMAP</label>
           <label class="check"><input type="checkbox" name="stage" value="train"> Training</label>
         </div>
+        <p class="note why" id="run-why" aria-live="polite"></p>
         <p class="note" id="stage-note"></p>
         <p class="note" id="time-note"></p>
       </fieldset>
@@ -363,14 +380,16 @@
     <section class="wizard-body" id="check-material" aria-labelledby="check-step-1">
       <p class="check-verdict" id="check-verdict" aria-live="polite"></p>
       <ul class="check-list" id="check-list"></ul>
+      <p class="check-guide">The whole list for your next recording: <button type="button" class="link-btn" data-guide>How to film for a splat</button></p>
       <details class="check-more" id="check-more">
         <summary>Everything the file records</summary>
         <div class="rec-details" id="check-details"></div>
       </details>
     </section>
     <section class="wizard-body" id="check-setup" aria-labelledby="check-step-2" hidden>
-      <p class="check-verdict">Set from the recording. You can change all of it in the settings.</p>
+      <p class="check-verdict">Set from the recording. Change it here, or later in the settings.</p>
       <ul class="setup-list" id="setup-list"></ul>
+      <p class="note setup-time" id="setup-time"></p>
     </section>
     <footer class="wizard-foot">
       <label class="check"><input type="checkbox" id="check-auto" checked> Check every recording when it opens</label>
@@ -378,6 +397,46 @@
       <button type="button" class="btn btn-primary" id="check-next">Next</button>
     </footer>
   </form>
+</dialog>
+<dialog id="guide" class="wizard guide" aria-labelledby="guide-title">
+  <div class="wizard-card">
+    <header class="wizard-head">
+      <div class="wizard-titles">
+        <p class="wizard-file">Before the next recording</p>
+        <h2 id="guide-title">How to film for a splat</h2>
+      </div>
+    </header>
+    <div class="wizard-body">
+      <p class="guide-lead">A splat holds only what the video shows. These matter most, roughly in this order.</p>
+      <h3>Camera settings (Osmo 360, PRO mode)</h3>
+      <ul>
+        <li><b>8K</b> and the <b>normal colour profile</b>, not D-Log M: colours come out finished, with less noise in dark areas.</li>
+        <li><b>Shutter 1/500 s or faster.</b> Turning blurs the picture, more the longer the shutter is open: at 1/500 s a turn of 40° per second smears about 1 px, at 1/100 s about 6 px.</li>
+        <li><b>ISO locked</b>, as low as the light allows. Up to about 800 the picture stays clean; above 3200 the noise costs COLMAP points.</li>
+        <li><b>White balance fixed</b>, about 5500 K in daylight. Automatic exposure and white balance change the colour of the same wall from frame to frame; Roundworks evens much of that out, not all.</li>
+      </ul>
+      <h3>Walking</h3>
+      <ul>
+        <li><b>Keep moving, slowly.</b> COLMAP places the camera from how the view shifts as it moves. Standing and turning on the spot adds nothing; Roundworks leaves those frames out.</li>
+        <li><b>Turn slowly</b>, and walk around what matters rather than past it.</li>
+        <li><b>Pass places twice</b>, from another side or on the way back: <i>Video pairs + loop search</i> (or <b>Best</b>) ties them together.</li>
+        <li>Hold the camera on the stick above your head. You and the stick are masked; everything under the horizon can be masked with one click.</li>
+      </ul>
+      <h3>Light and place</h3>
+      <ul>
+        <li><b>Bright, even light.</b> Overcast daylight is ideal; at dusk the shutter cannot stay short.</li>
+        <li><b>Little that moves:</b> people, cars and branches in the wind come out blurred in the splat.</li>
+        <li>Glass, mirrors and plain white walls give COLMAP little to hold on to.</li>
+      </ul>
+      <h3>Length</h3>
+      <ul>
+        <li>One to five minutes per recording. Film a large place in parts and add them to one project.</li>
+      </ul>
+    </div>
+    <footer class="wizard-foot">
+      <button type="button" class="btn btn-primary" id="guide-close">Close</button>
+    </footer>
+  </div>
 </dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div id="update" class="details update-pop" popover role="dialog" aria-labelledby="update-title">

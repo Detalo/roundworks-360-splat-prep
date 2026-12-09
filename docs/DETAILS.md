@@ -72,7 +72,24 @@ If the new version exits with an error within 30 seconds, the supervisor puts th
 **Recording check:** a newly opened recording is checked in two steps (the **Check** button in the bar opens it again; the box at its foot switches it off for every recording that opens). It reads only what the file records and decodes no video.
 
 - **Material:** each point is marked good, could be better, or a problem, with what to film differently next time. Lens calibration (missing: problem), resolution (below 8K: could be better), length (under 15 s or over 5 minutes), colour profile (D-Log M: could be better), exposure and white balance (automatic and changing: could be better, with how much they changed; evening out takes away about 60 % of the exposure difference between frames and about a fifth of the colour shift), noise (the ISO most of the time: up to 800 good, up to 3200 could be better, above that a problem), blur from turning (the share of keyframes, one per second, blurred by more than 1.5 px in a 1600 px view, from the camera's motion data and the shutter time: up to 10 % good, up to 30 % could be better; with how fast the fastest turns were) and movement (the share of the time spent walking, from the accelerometer: from 30 % good, below that could be better; the accelerometer does not see a camera moved slowly by hand, so it is never marked a problem). Plain videos get source, resolution and length; a 2:1 export is a problem, with a pointer to the `.OSV`. The noise and movement limits are judgement, not measured. **Everything the file records** at the foot of the step shows when and with what the recording was made, and for ISO, shutter and white balance whether they were **fixed** or **automatic** (with range and how often they changed), plus whether both lenses used the same settings.
-- **Settings:** what was set up from the file (the colour profile; whether exposure and white balance are evened out, and how much they changed), the range, and whether the mask is painted yet. When you walked for at least 30 % of the time and stood still for 3 s or more at the start or the end, it offers to leave that out: **Done** then sets Start and End.
+- **Settings:** what was set up from the file, and can be changed right there: the [quality level](#quality-levels), the colour conversion (picked from the file's colour profile), whether exposure and white balance are evened out (with how much they changed), with the time estimate under them. Then the range, and whether the mask is painted yet: if not, **Mask below the horizon** masks everything under it in one click. When you walked for at least 30 % of the time and stood still for 3 s or more at the start or the end, it offers to leave that out: **Done** then sets Start and End. A recording over 5 minutes gets a hint to use only the part you need.
+
+**How to film for a splat:** a short list for the next recording, from the empty preview and from the recording check. Camera (Osmo 360, PRO mode): 8K and the normal colour profile; shutter 1/500 s or faster (turning at 40° per second smears about 1 px at 1/500 s and about 6 px at 1/100 s in a 1600 px view); ISO locked, as low as the light allows (up to about 800 stays clean); white balance fixed, about 5500 K in daylight. Walking: keep moving slowly, turn slowly, walk around what matters, pass places twice for the loop search. Light and place: bright, even light; little that moves; glass, mirrors and plain walls give COLMAP little to hold on to. Length: one to five minutes per recording, larger places in parts added to one project.
+
+## Quality levels
+
+**Quality** under Source sets the settings that trade time for detail:
+
+| | Quick test | Standard | Best |
+|---|---|---|---|
+| Frames per second | 0.5 | 1 | 1 |
+| Views per lens | 3 (Light) | 5 (Standard) | 9 (Dense) |
+| Image size | 1200 px | 1600 px | 2000 px |
+| Matching | Video pairs | Video pairs | Video pairs + loop search |
+| Training steps | 7,000 | 30,000 | 30,000 |
+| Training resolution | 1024 px | Full | Full |
+
+Best stays at one frame per second: above that, Auto decodes every frame instead of only the keyframes, which makes the Frames stage about four times slower; denser views and the loop search add more for the same time. The levels are a starting point, not measured optima. Change one of these settings yourself and no level is marked. **Reset settings** (shown when something differs) puts every setting back to how Roundworks starts, apart from the recording, project folder, range, colours, the exposure switch and the trainer. When **Run** is off, a line under the stages says why.
 
 ## Command line
 

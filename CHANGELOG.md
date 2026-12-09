@@ -2,6 +2,28 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.5.0-beta.3 – pre-release
+
+Beta for testing, from the `beta/white-balance` branch. Includes everything from 1.5.0-beta.1 and
+beta.2.
+
+- **Quality levels.** One switch under Source: **Quick test** (a frame every 2 s, 3 views per lens
+  at 1200 px, 7,000 training steps at 1024 px: to see within minutes whether a recording works),
+  **Standard** (as before) or **Best** (9 views per lens at 2000 px and the loop search; COLMAP
+  takes several times longer). It sets frames per second, views, image size, matching, training
+  steps and training resolution; change one of them yourself and no level is marked. Best stays on
+  keyframes, so the Frames stage stays fast. **Reset settings** puts every setting back to how
+  Roundworks starts, apart from the recording, project folder, range, colours and trainer.
+- **Why Run is off.** A line under the stages says why: no stage ticked, no project folder, no
+  recording open, the Recording field naming another file, or fewer than 3 frames in the range.
+- **The recording check's second step can be changed in place:** the quality level, the colour
+  conversion and the evening out of exposure and white balance, with the time estimate under them.
+  **Mask below the horizon** masks in one click when nothing is painted yet, and a recording over 5
+  minutes gets a hint to use only the part you need.
+- **How to film for a splat.** A short list of camera settings (8K, normal colours, shutter 1/500 s
+  or faster, ISO and white balance locked), how to walk, light and length. From the empty preview
+  and from the recording check.
+
 ## 1.5.0-beta.2 – pre-release
 
 Beta for testing, from the `beta/white-balance` branch. Includes everything from 1.5.0-beta.1.

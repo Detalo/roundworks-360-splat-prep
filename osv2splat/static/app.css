@@ -118,6 +118,7 @@ input[type=checkbox], input[type=range] { accent-color: var(--ink); }
 .seg button + button { border-left: 1px solid var(--rule); }
 .seg button[aria-checked=true] { background: var(--ink); color: var(--paper-raised); }
 .seg-full { display: flex; }
+.seg-sm button { padding: 4px 10px; font-size: 12px; }
 .seg-full button { flex: 1; }
 
 /* ---------------------------------------------------------------- print */
@@ -189,6 +190,7 @@ input[type=checkbox], input[type=range] { accent-color: var(--ink); }
 .print:not([data-state=empty]) .print-empty { display: none; }
 .empty-title { margin: 0; font-size: 20px; font-weight: 700; }
 .empty-text { margin: 0 0 8px; max-width: 46ch; color: var(--ink-2); }
+.empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 .print-loading {
   position: absolute; z-index: 5; left: 50%; top: 50%; transform: translate(-50%, -50%);
   background: var(--paper-raised); border: 1px solid var(--rule); border-radius: var(--radius);
@@ -259,6 +261,10 @@ input[type=checkbox], input[type=range] { accent-color: var(--ink); }
   box-shadow: 0 -6px 16px rgb(28 29 31 / 0.06);
 }
 .run-dock .note:empty { display: none; }
+.run-dock .why { color: var(--ink-2); font-weight: 600; }
+.quality-foot { display: flex; align-items: flex-start; gap: 8px; }
+.quality-foot .note { flex: 1; }
+.quality-foot .btn { margin-left: auto; flex-shrink: 0; margin-top: -4px; }
 fieldset { border: 0; border-bottom: 1px solid var(--rule-soft); margin: 0; padding: 16px 0 18px; display: flex; flex-direction: column; gap: 12px; }
 legend { float: left; width: 100%; padding: 0; font-weight: 700; font-size: 13px; margin-bottom: 2px; }
 legend + * { clear: both; }
@@ -597,12 +603,30 @@ input[aria-invalid=true] { border-color: var(--red); background: #f7ebe8; }
 .rec-details { margin-top: 8px; }
 .setup-list li { display: grid; grid-template-columns: 14.5em 1fr; gap: 12px; padding: 10px 0; border-top: 1px solid var(--rule-soft); font-size: 13px; color: var(--ink-2); line-height: 1.5; }
 .setup-list li:first-child { border-top: 0; }
+.setup-list li > div { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+.setup-list select { width: auto; max-width: 100%; font-size: 13px; padding: 5px 28px 5px 8px; }
+.setup-sub { color: var(--ink-3); font-size: 12px; }
+.setup-time { margin-top: 10px; }
+.check-guide { margin: 10px 0 0; font-size: 13px; color: var(--ink-2); }
+.link-btn {
+  font: inherit; color: var(--ink); background: none; border: 0; padding: 0; cursor: pointer;
+  text-decoration: underline; text-decoration-color: var(--ink-3); text-underline-offset: 2px; transition: color 140ms ease, text-decoration-color 140ms ease;
+}
+.link-btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: var(--radius); }
+.guide .wizard-body h3 { margin: 16px 0 6px; font-size: 13px; font-weight: 700; }
+.guide-lead { margin: 0; font-size: 14px; color: var(--ink-2); text-wrap: pretty; }
+.guide ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 1.5; color: var(--ink-2); max-width: 66ch; }
+.guide li b { color: var(--ink); font-weight: 600; }
+.guide .wizard-foot { justify-content: flex-end; }
 .setup-list li > b { color: var(--ink); font-weight: 600; }
 .setup-list .check { font-size: 13px; color: var(--ink); align-items: flex-start; }
 .setup-list .check input { margin-top: 3px; }
 .wizard-foot { display: flex; align-items: center; gap: 10px; padding: 12px 22px; border-top: 1px solid var(--rule-soft); background: var(--paper); }
 .wizard-foot .check { margin-right: auto; font-size: 12px; color: var(--ink-3); }
-@media (hover: hover) and (pointer: fine) { .check-more summary:hover { color: var(--ink); } }
+@media (hover: hover) and (pointer: fine) {
+  .check-more summary:hover { color: var(--ink); }
+  .link-btn:hover { color: var(--red-ink); text-decoration-color: var(--red); }
+}
 @media (max-width: 560px) {
   .wizard-head { flex-direction: column; align-items: stretch; }
   .setup-list li { grid-template-columns: 1fr; gap: 2px; }

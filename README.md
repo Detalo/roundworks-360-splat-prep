@@ -45,7 +45,7 @@ An `.OSV` stores more than the picture. For every video frame the camera records
 
 COLMAP's result is checked too: an implausible camera rig is solved again with the factory geometry, a model that falls apart is retried with the other mapper, a step that fails on the GPU runs again on the CPU, and doubtful points are removed before training.
 
-**Recording check:** when you open a recording, Roundworks checks what the file says about it (resolution, colour profile, exposure and white balance, noise, blur from turning, how much you walked) and says what to film differently next time, then shows what it set up from the file.
+**Recording check:** when you open a recording, Roundworks checks what the file says about it (resolution, colour profile, exposure and white balance, noise, blur from turning, how much you walked) and says what to film differently next time, then shows what it set up from the file. **How to film for a splat** lists the camera settings and habits that matter most, for the next recording. **Quality:** Quick test, Standard or Best set frames, views, image size, matching and training in one go.
 
 ## Built for long sessions
 

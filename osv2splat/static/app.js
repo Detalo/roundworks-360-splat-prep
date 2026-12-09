@@ -136,12 +136,15 @@ function applyOptions(o) {
   if (o.fps) $("fps").value = o.fps;
   if (o.candidates) $("candidates").value = o.candidates;
   if (o.frame_source) $("frame-source").value = o.frame_source;
-  $("start").value = o.start != null ? fmtTime(o.start) : "";
-  $("end").value = o.end != null ? fmtTime(o.end) : "";
-  $("lut").value = o.lut || "";
-  // options saved before the colour choice existed: a LUT path meant "own LUT", none meant flat D-Log M
-  $("colour").value = o.colour || (o.lut ? "custom" : "dji");
-  $("lut-row").hidden = $("colour").value !== "custom";
+  // a quality level or a reset passes only some options: leave the range and the colours alone
+  if ("start" in o) $("start").value = o.start != null ? fmtTime(o.start) : "";
+  if ("end" in o) $("end").value = o.end != null ? fmtTime(o.end) : "";
+  if ("colour" in o || "lut" in o) {
+    $("lut").value = o.lut || "";
+    // options saved before the colour choice existed: a LUT path meant "own LUT", none meant flat D-Log M
+    $("colour").value = o.colour || (o.lut ? "custom" : "dji");
+    $("lut-row").hidden = $("colour").value !== "custom";
+  }
   if (o.preset) setSeg($("preset"), o.preset);
   if (o.lenses) setSeg($("lenses"), o.lenses);
   if (o.size) $("size").value = String(o.size);
@@ -158,6 +161,44 @@ function applyOptions(o) {
   if (o.measure_quality != null) $("measure-quality").checked = o.measure_quality;
   if (o.stages) document.querySelectorAll("input[name=stage]").forEach((c) => { c.checked = o.stages.includes(c.value); });
 }
+
+/* ---------------------------------------------------------------- quality levels */
+// - three levels set the settings that trade time for detail; a setting changed by hand leaves
+//   them (none is marked). Best stays on keyframes: denser views and loop search, not more frames.
+const LEVELS = {
+  quick: { fps: 0.5, preset: "light", size: 1200, matcher: "sequential", steps: 7000, max_res: 1024 },
+  standard: { fps: 1, preset: "standard", size: 1600, matcher: "sequential", steps: 30000, max_res: 0 },
+  best: { fps: 1, preset: "dense", size: 2000, matcher: "loop", steps: 30000, max_res: 0 },
+};
+const LEVEL_NOTE = {
+  quick: "To see quickly whether a recording works: a frame every 2 s, 3 views per lens at 1200 px, a short training at 1024 px.",
+  standard: "A frame per second, 5 views per lens at 1600 px, 30,000 training steps. Right for most recordings.",
+  best: "For the final splat: 9 views per lens at 2000 px, and a loop search that ties together places you passed twice. COLMAP takes several times longer.",
+};
+// what Reset settings puts back; not the recording, project, range, colours, exposure switch or trainer
+const RESET_KEYS = ["fps", "candidates", "frame_source", "preset", "lenses", "size", "min_keep", "mapper", "matcher",
+  "colmap_device", "steps", "max_res", "match_lenses", "pose_check", "measure_quality"];
+const DEFAULTS = readOptions();   // the form as the page ships it, before saved options are applied
+function levelOf(o) {
+  return Object.keys(LEVELS).find((k) => Object.entries(LEVELS[k]).every(([key, v]) => o[key] === v)) || null;
+}
+function updateQuality() {
+  const o = readOptions(), lv = levelOf(o);
+  setSeg($("quality"), lv);
+  $("quality-note").textContent = lv ? LEVEL_NOTE[lv] : "Your own settings. Pick a level to set them again.";
+  $("btn-reset").hidden = RESET_KEYS.every((k) => o[k] === DEFAULTS[k]);
+  for (const g of document.querySelectorAll("[data-level-of]")) setSeg(g, lv);
+}
+function setLevel(name) {
+  applyOptions(LEVELS[name]);
+  onOptionsChanged();
+}
+$("quality").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => setLevel(b.dataset.value)));
+$("btn-reset").addEventListener("click", () => {
+  applyOptions(Object.fromEntries(RESET_KEYS.map((k) => [k, DEFAULTS[k]])));
+  onOptionsChanged();
+  toast("Settings reset");
+});
 
 /* ---------------------------------------------------------------- mask */
 // - offscreen canvas holds the mask: alpha = ignored area
@@ -794,6 +835,7 @@ async function refreshEstimate() {
 function toolInfo(key) { return state.status && state.status.tools[key]; }
 function updateNotes() {
   queueMicrotask(updateFolds);   // after the notes: a folded section shows a warning among them
+  updateQuality();
   const preset = segValue("preset");
   const pr = state.status && state.status.presets[preset];
   if (pr) $("preset-note").textContent = `${pr.views / 2} pinhole views per lens, ${pr.fov}° each.`;
@@ -930,6 +972,14 @@ function updateRunButton() {
   const sameFile = state.info && $("osv-path").value.trim() === state.info.path;
   const ok = o.stages.length && $("project").value.trim() && (!needsSource || sameFile) && !running && !tooFew;
   $("btn-run").disabled = !ok;
+  const why = running || ok ? ""
+    : !o.stages.length ? "Tick at least one stage to run."
+      : !$("project").value.trim() ? "Choose a project folder to run."
+        : !state.info ? "Open a recording to run."
+          : !sameFile ? "The Recording field names another file: press Enter there to open it, or put the open one back."
+            : `Only ${state.plan.frames} frame${state.plan.frames === 1 ? "" : "s"} in this range; a run needs at least 3. Widen Start and End, or raise Per second.`;
+  $("run-why").textContent = why;
+  $("btn-run").title = why;
   // the queue always extracts, so it needs the open recording, but may be filled while a run goes
   $("btn-queue-add").disabled = !($("project").value.trim() && sameFile && !(state.plan && state.plan.frames < 3));
   $("btn-run").textContent = running ? "Running…" : "Run";
@@ -1160,7 +1210,7 @@ function setTool(t) {
 document.querySelectorAll(".toolbar .seg button").forEach((b) => b.addEventListener("click", () => setTool(b.dataset.tool)));
 $("preset").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
   setSeg($("preset"), b.dataset.value);
-  schedulePlan(); saveLocal();
+  schedulePlan(); saveLocal(); updateNotes();
 }));
 $("append-mode").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
   setSeg($("append-mode"), b.dataset.value);
@@ -1959,35 +2009,88 @@ function setupRow(label, ...content) {
   li.append(b, d);
   return li;
 }
+function el(tag, props, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
+}
+// a setting changed here goes through the panel's own control, so it is saved and shown there too
+function setPanel(id, apply) {
+  apply($(id));
+  $(id).dispatchEvent(new Event("change", { bubbles: true }));
+}
+function setupMaskText() {
+  const m = maskFraction();
+  return m > 0.001 ? `Masked: ${Math.round(m * 100)} % of the picture. Paint more in the preview if something else moves with you.`
+    : state.info.kind === "video" ? "Not painted yet. Paint over anything that moves with the camera."
+      : "Not painted yet. Paint over yourself and the stick in the preview, or mask everything under the horizon:";
+}
 function renderSetup() {
   const info = state.info, rows = [];
+  // quality: the panel's three levels
+  const seg = el("div", { className: "seg seg-sm", role: "radiogroup" });
+  seg.setAttribute("aria-label", "Quality");
+  seg.dataset.levelOf = "";
+  for (const [v, t] of [["quick", "Quick test"], ["standard", "Standard"], ["best", "Best"]]) {
+    const b = el("button", { type: "button", textContent: t });
+    b.setAttribute("role", "radio");
+    b.dataset.value = v;
+    b.addEventListener("click", () => setLevel(v));
+    seg.append(b);
+  }
+  setSeg(seg, levelOf(readOptions()));
+  rows.push(setupRow("Quality", seg));
+  // colour: as the file says; an own LUT is chosen in the panel
   const col = $("colour");
-  rows.push(setupRow("Colour", col.options[col.selectedIndex].text
-    + (["dlog", "normal"].includes(info.colour_profile) ? ", as the file says" : "")));
+  if (col.value === "custom") {
+    rows.push(setupRow("Colour", "Own LUT, set in the panel"));
+  } else {
+    const sel = el("select", { id: "setup-colour" });
+    for (const o of col.options) if (o.value !== "custom") sel.append(el("option", { value: o.value, textContent: o.text }));
+    sel.value = col.value;
+    sel.addEventListener("change", () => setPanel("colour", (c) => { c.value = sel.value; }));
+    const from = ["dlog", "normal"].includes(info.colour_profile) && col.value === ({ dlog: "dji", normal: "normal" })[info.colour_profile];
+    rows.push(setupRow("Colour", sel, from ? el("small", { className: "setup-sub", textContent: "Chosen from the file's colour profile." }) : ""));
+  }
   if (info.kind !== "video" && state.exposure && state.exposure.data) {
     const changed = exposureChanges(state.exposure);
-    rows.push(setupRow("Exposure and white balance", !changed
-      ? "They stay the same through the recording: nothing to even out."
-      : `${$("match-exposure").checked ? "Evened out" : "Not evened out (switched off)"}: the camera changed ${changed}.`));
+    const box = el("input", { type: "checkbox", checked: $("match-exposure").checked });
+    box.addEventListener("change", () => setPanel("match-exposure", (c) => { c.checked = box.checked; }));
+    rows.push(setupRow("Exposure, white balance", el("label", { className: "check" }, box, " Even out"),
+      el("small", { className: "setup-sub", textContent: changed ? `The camera changed ${changed}.` : "They stay the same through the recording." })));
   }
   const o = readOptions(), rg = check.data && check.data.range;
   const own = (o.start != null && o.start > 0) || o.end != null;
   if (rg && !own) {
-    const l = document.createElement("label");
-    l.className = "check";
+    const l = el("label", { className: "check" });
     l.innerHTML = '<input type="checkbox" id="setup-trim" checked> ';
     l.append(`Leave out standing still: use ${fmtTime(rg[0], 0)} – ${fmtTime(rg[1], 0)}`);
     rows.push(setupRow("Range", l));
+  } else if (own) {
+    rows.push(setupRow("Range", `${fmtTime(o.start || 0, 0)} – ${o.end != null ? fmtTime(o.end, 0) : "the end"}, as set`));
   } else {
-    rows.push(setupRow("Range", own ? `${fmtTime(o.start || 0, 0)} – ${o.end != null ? fmtTime(o.end, 0) : "the end"}, as set`
-      : `The whole recording, ${fmtTime(info.duration, 0)}`));
+    rows.push(setupRow("Range", `The whole recording, ${fmtTime(info.duration, 0)}.`
+      + (info.duration > 300 ? " That is long for one run: set Start and End under the preview to use only the part you need." : "")));
   }
-  const m = maskFraction();
-  rows.push(setupRow("Mask", m > 0.001 ? `Already painted for this recording: ${Math.round(m * 100)} % of the picture.`
-    : info.kind === "video" ? "Not painted yet. Paint over anything that moves with the camera."
-      : "Not painted yet. Paint over yourself and the stick in the preview, or let the Mask below button cover everything under the horizon."));
+  const maskText = el("span", { textContent: setupMaskText() });
+  const maskCell = [maskText];
+  if (info.kind !== "video" && maskFraction() <= 0.001) {
+    const mb = el("button", { type: "button", className: "btn btn-sm", textContent: "Mask below the horizon" });
+    mb.addEventListener("click", () => {
+      maskBelow(Number($("below-deg").value) || 45);
+      maskText.textContent = setupMaskText();
+      mb.remove();
+    });
+    maskCell.push(mb);
+  }
+  rows.push(setupRow("Mask", ...maskCell));
   $("setup-list").replaceChildren(...rows);
+  $("setup-time").innerHTML = $("time-note").innerHTML;
 }
+// the estimate comes from the server a moment after a change: follow it while step 2 is open
+new MutationObserver(() => {
+  if (check.el.open && check.step === 2) $("setup-time").innerHTML = $("time-note").innerHTML;
+}).observe($("time-note"), { childList: true, subtree: true, characterData: true });
 function showCheckStep(n) {
   check.step = n;
   $("check-material").hidden = n !== 1;
@@ -2029,6 +2132,9 @@ $("check-next").addEventListener("click", () => {
   }
   check.el.close();
 });
+// how to film for a splat: from the empty preview and from the recording check
+document.querySelectorAll("[data-guide]").forEach((b) => b.addEventListener("click", () => $("guide").showModal()));
+$("guide-close").addEventListener("click", () => $("guide").close());
 $("check-auto").checked = localStorage.getItem(LS + ":autocheck") !== "0";
 $("check-auto").addEventListener("change", (e) => localStorage.setItem(LS + ":autocheck", e.target.checked ? "1" : "0"));
 // "Everything the file records": the camera settings and lens data, read when first opened
@@ -2121,6 +2227,10 @@ const HELP = [
   ["#project", "Project folder", [
     "Everything the run produces goes here: the pinhole images, masks, the COLMAP model in <b>sparse/0</b> and the trainer output in <b>splat</b>.",
     "Left empty, a folder named after the recording is created next to the OSV. Pick an existing project to re-run only some stages."]],
+  ["legend:Quality", "Quality", [
+    "Three levels that trade time for detail. They set frames per second, views per lens, image size, matching, training steps and training resolution.",
+    "<b>Quick test:</b> to see within minutes whether a recording works. <b>Standard:</b> right for most recordings. <b>Best:</b> for the final splat; COLMAP takes several times longer. The estimate under Run shows how long.",
+    "Change one of those settings yourself and no level is marked. <b>Reset settings</b> puts every setting back to how Roundworks starts, apart from the recording, project folder, range, colours and trainer."]],
   ["#fps", "Frames per second", [
     "How many moments per second of video become pictures. <b>1–2</b> is plenty at walking speed; more helps where the camera turns quickly.",
     "Every frame becomes one image per view, so this multiplies the image count and the COLMAP time."]],
