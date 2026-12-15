@@ -2299,6 +2299,7 @@ async function openCheck() {
 }
 $("btn-check").addEventListener("click", openCheck);
 $("check-back").addEventListener("click", () => showCheckStep(1));
+$("check-close").addEventListener("click", () => check.el.close());   // as Esc: leaves the settings as they are
 $("check-next").addEventListener("click", () => {
   if (check.step === 1) return showCheckStep(2);
   const trim = $("setup-trim");

@@ -2,6 +2,12 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.6.0-beta.3 – pre-release
+
+- **Close** in the recording check: leaves it at either step, to set everything yourself, without
+  going through *Next* first. Like Esc, it keeps the settings as they are; only *Done* applies the
+  suggested range.
+
 ## 1.6.0-beta.2 – pre-release
 
 **Up and down**
