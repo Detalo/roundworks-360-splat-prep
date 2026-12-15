@@ -2,6 +2,27 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.6.0-beta.2 – pre-release
+
+**Up and down**
+- **Levelling has its own limit.** The model is turned upright by the camera's gravity data. So far
+  that only happened when the orientation data matched COLMAP to 1.5° in the median, the limit the
+  pose check uses to judge single frames. A walk filmed with the camera tilted at the start could
+  miss it by a little and stay tilted, in one case by 81°. Levelling now only needs 4°, and the
+  frames must agree on where up is to 2°: an error in the orientation data turns every frame the
+  same way, so the levelling stays right where judging single frames would not. The pose check
+  itself keeps 1.5°. On that walk (median 1.70°), the model is now turned upright by 80.9°, the
+  frames agreeing to 1.0°.
+- **Set floor** in the 3D view, for models that come out tilted anyway (no gravity data, or data
+  that does not match): click three points on the floor, far apart, and the model turns so that the
+  floor is level and down, the first frame looking ahead. Roundworks fits the floor through the
+  model's points around the clicks, so a click that lands on a chair leg does not tilt it; a plane
+  with more than a fifth of the model below it is refused, and so are three points on a line. The
+  message says how far the model turned.
+  **Undo floor** puts the model back as COLMAP left it, and the next COLMAP run starts fresh. A
+  splat trained before has to be trained again to follow. On the tilted walk, the floor clicked
+  in the 3D view came out 2.6° from gravity.
+
 ## 1.6.0-beta.1 – pre-release
 
 **Mask**

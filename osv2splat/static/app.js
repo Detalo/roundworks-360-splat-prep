@@ -1031,7 +1031,10 @@ async function refreshProject() {
     setModelAvailable(!!s.sparse);
     $("btn-quality").hidden = !s.quality;
     if (!s.quality) setQualityOpen(false);
-    if (model.project === p) model.data = null;   // the model may have changed
+    if (model.project === p) {   // the model may have changed: an open 3D view loads it again, in place
+      model.data = null;
+      if (!$("model-drawer").hidden) loadModel();
+    }
     if (!s.exists) out.textContent = "New folder, created on Run.";
     else if (!s.frames) out.textContent = "Folder exists, no frames yet.";
     else {
@@ -1547,7 +1550,7 @@ addEventListener("keydown", (e) => {
   if (!$("log-drawer").hidden) setLog(false);
   if (!$("report-drawer").hidden) setReportOpen(false);
   if (!$("timings-drawer").hidden) setTimingsOpen(false);
-  if (!$("model-drawer").hidden) setModelOpen(false);
+  if (!$("model-drawer").hidden) { if (model.floor) setFloorMode(false); else setModelOpen(false); }
   if (!$("queue-drawer").hidden) setQueueOpen(false);
   if (!$("quality-drawer").hidden) setQualityOpen(false);
 });
@@ -1567,9 +1570,10 @@ $("btn-timings").addEventListener("click", () => setTimingsOpen($("timings-drawe
 // - the COLMAP model of the project: points in their photo colours, the camera path, one marker per frame
 // - plain WebGL, drawn only when something changed; drag turns, shift-drag moves, scroll zooms
 // - the model is levelled when the camera recorded gravity: down is +y
-const model = { data: null, project: null, gl: null, view: null, pick: null, dirty: false };
+const model = { data: null, project: null, gl: null, view: null, pick: null, dirty: false, floor: null };
 function setModelOpen(open) {
   if (open) { setLog(false); setReportOpen(false); setTimingsOpen(false); setQueueOpen(false); setQualityOpen(false); }
+  if (!open) setFloorMode(false);
   $("model-drawer").hidden = !open;
   $("btn-model").setAttribute("aria-expanded", String(open));
   if (open) loadModel();
@@ -1582,6 +1586,7 @@ async function loadModel() {
   const project = $("project").value.trim();
   const empty = $("model-empty");
   if (model.data && model.project === project) { modelRedraw(); return; }
+  const again = model.project === project && model.view;   // the same project again: keep the view
   empty.hidden = false; empty.textContent = "Loading the model…";
   try {
     model.data = await api("/api/model3d", { project });
@@ -1592,8 +1597,9 @@ async function loadModel() {
   $("model-sum").textContent = `${nf.format(d.frames.length)} cameras · ${nf.format(d.points.length / 3)} points`
     + (d.total_points > d.points.length / 3 ? ` of ${nf.format(d.total_points)}` : "");
   model.pick = null; $("model-pick").hidden = true;
+  $("btn-floor-undo").hidden = !d.floor_set;
   modelSetup();
-  modelReset();
+  if (again) modelRedraw(); else modelReset();
 }
 function modelSetup() {
   const cv = $("model-canvas");
@@ -1717,6 +1723,19 @@ function modelDraw() {
     gl.disable(gl.DEPTH_TEST);
     draw("sel", gl.POINTS, 11, true);
   }
+  if (model.floor && model.floor.length) {
+    // the picked floor points in ink, joined in the order they were clicked
+    const pts = model.floor.flat();
+    const ink = new Float32Array(pts.length).fill(0).map((_, i) => [0.11, 0.114, 0.122][i % 3]);
+    for (const [name, mode, size] of [["floorline", gl.LINE_STRIP, 1], ["floor", gl.POINTS, 10]]) {
+      const b = model.bufs[name] || (model.bufs[name] = { p: gl.createBuffer(), c: gl.createBuffer() });
+      gl.bindBuffer(gl.ARRAY_BUFFER, b.p); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pts), gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, b.c); gl.bufferData(gl.ARRAY_BUFFER, ink, gl.DYNAMIC_DRAW);
+      b.n = pts.length / 3;
+      gl.disable(gl.DEPTH_TEST);
+      draw(name, mode, size, mode === gl.POINTS);
+    }
+  }
 }
 function modelScreen(c) {
   const m = model.matrix, cv = $("model-canvas");
@@ -1725,7 +1744,71 @@ function modelScreen(c) {
   if (wv <= 0) return null;
   return [(x / wv + 1) / 2 * cv.clientWidth, (1 - y / wv) / 2 * cv.clientHeight];
 }
+/* setting the floor: three clicked points of the cloud make a plane, the server turns the model so
+   that plane is down (sparse/0 and points3D.ply; the model as it was is kept for Undo floor) */
+function setFloorMode(on) {
+  model.floor = on ? [] : null;
+  $("btn-floor").setAttribute("aria-pressed", String(on));
+  $("model-floor").hidden = !on;
+  $("model-canvas").classList.toggle("floor", on);
+  $("floor-count").textContent = "Click 3 points on the floor";
+  $("model-hint").textContent = on ? "Turn the view with a drag so you see the floor, then click it in three places far apart · Esc cancels"
+    : "Drag to turn · Shift-drag to move · Scroll to zoom · Click a camera";
+  if (on) { model.pick = null; $("model-pick").hidden = true; }
+  if (model.gl) modelRedraw();
+}
+function floorPickAt(px, py) {
+  if (!model.data || !model.matrix) return;
+  // the point drawn under the click: the nearest on screen within 10 px; only points drawn on top of
+  // each other (within half a pixel) are told apart by depth, the one in front wins
+  const d = model.data.points, m = model.matrix, cv = $("model-canvas");
+  const W2 = cv.clientWidth / 2, H2 = cv.clientHeight / 2;
+  const near = [];
+  let nd = 100;   // 10 px, squared
+  for (let i = 0; i < d.length; i += 3) {
+    const x = d[i], y = d[i + 1], z = d[i + 2];
+    const wv = m[3] * x + m[7] * y + m[11] * z + m[15];
+    if (wv <= 0) continue;
+    const sx = ((m[0] * x + m[4] * y + m[8] * z + m[12]) / wv + 1) * W2 - px;
+    const sy = (1 - (m[1] * x + m[5] * y + m[9] * z + m[13]) / wv) * H2 - py;
+    const dd = sx * sx + sy * sy;
+    if (dd < 100) { near.push([i, Math.sqrt(dd), wv]); nd = Math.min(nd, dd); }
+  }
+  const top = near.filter((c) => c[1] <= Math.sqrt(nd) + 0.5).sort((a, c) => a[2] - c[2])[0];
+  const best = top ? top[0] : -1;
+  if (best < 0) { $("floor-count").textContent = "No point there: click on the floor's points"; return; }
+  model.floor.push([d[best], d[best + 1], d[best + 2]]);
+  const n = model.floor.length;
+  $("floor-count").textContent = n < 3 ? `${n} of 3 · click ${3 - n} more` : "Turning the model…";
+  modelRedraw();
+  if (n === 3) submitFloor(model.floor.slice());
+}
+async function submitFloor(points) {
+  const hadSplat = model.data && model.data.splat;
+  try {
+    const r = await api("/api/floor", { project: model.project, points });
+    setFloorMode(false);
+    model.data = null; model.view = null;
+    await loadModel();
+    toast(`Floor set: the model turned by ${r.angle}°.` + (hadSplat ? " Train again so the splat follows." : ""));
+  } catch (e) {
+    toast(e.message);
+    if (model.floor) { model.floor = []; $("floor-count").textContent = "Click 3 points on the floor"; modelRedraw(); }
+  }
+}
+$("btn-floor").addEventListener("click", () => setFloorMode(!model.floor));
+$("btn-floor-cancel").addEventListener("click", () => setFloorMode(false));
+$("btn-floor-undo").addEventListener("click", async () => {
+  try {
+    await api("/api/floor", { project: model.project, undo: true });
+    setFloorMode(false);
+    model.data = null; model.view = null;
+    await loadModel();
+    toast("The model is back as it was before the floor was set.");
+  } catch (e) { toast(e.message); }
+});
 function modelPickAt(px, py) {
+  if (!model.data || !model.matrix) return;
   let best = null, bd = 12;
   model.data.frames.forEach((f, i) => {
     const s = modelScreen(f.c);
@@ -1774,7 +1857,11 @@ function modelPickAt(px, py) {
   const end = (e) => {
     if (!drag) return;
     cv.classList.remove("dragging");
-    if (!drag.moved) { const r = cv.getBoundingClientRect(); modelPickAt(e.clientX - r.left, e.clientY - r.top); }
+    if (!drag.moved) {
+      const r = cv.getBoundingClientRect();
+      if (model.floor) floorPickAt(e.clientX - r.left, e.clientY - r.top);
+      else modelPickAt(e.clientX - r.left, e.clientY - r.top);
+    }
     drag = null;
   };
   cv.addEventListener("pointerup", end);

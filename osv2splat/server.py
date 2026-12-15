@@ -318,7 +318,9 @@ def model_3d(project):
             fr["u"] = [round(float(x), 4) for x in -r[:, 1]]
         frames.append(fr)
     return {"points": np.round(pts, 3).ravel().tolist(), "colors": col.ravel().tolist(),
-            "total_points": n, "frames": frames}
+            "total_points": n, "frames": frames,
+            "floor_set": (p / "colmap" / "sparse_before_floor" / "images.bin").exists(),
+            "splat": any((p / "splat").glob("*.ply")) if (p / "splat").is_dir() else False}
 
 
 def project_state(project):
@@ -638,6 +640,17 @@ class Handler(BaseHTTPRequestHandler):
                                         "share": round(share, 4)})
             if u.path == "/api/model3d":
                 return self._send(200, model_3d(b["project"]))
+            if u.path == "/api/floor":
+                from .posecheck import set_floor
+                if any(j.state["status"] == "running" for j in JOBS.values()):
+                    raise ValueError("A run is going: set the floor when it has finished.")
+                proj = Path(str(b.get("project") or "")).expanduser()
+                pts = b.get("points")
+                if not b.get("undo") and (not isinstance(pts, list) or len(pts) != 3
+                                          or not all(isinstance(q, list) and len(q) == 3 for q in pts)):
+                    raise ValueError("Pick three points on the floor.")
+                return self._send(200, set_floor(proj, None if b.get("undo") else [[float(x) for x in q] for q in pts],
+                                                 bool(b.get("undo")), lambda m: print(m, flush=True)))
             if u.path == "/api/run":
                 info = get_info(b["path"]) if b.get("path") else None
                 opts = check_options(b.get("options"), info and info.duration, info and info.fps)

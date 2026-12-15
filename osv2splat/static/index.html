@@ -309,6 +309,8 @@
       <span id="model-title">3D model</span>
       <span class="report-sum" id="model-sum"></span>
       <label class="check"><input type="checkbox" id="model-colour" checked> Photo colours</label>
+      <button type="button" class="btn btn-quiet btn-sm" id="btn-floor" aria-pressed="false" title="Click three points on the floor; the model turns so that the floor is down">Set floor</button>
+      <button type="button" class="btn btn-quiet btn-sm" id="btn-floor-undo" hidden title="Put the model back as it was before the floor was set">Undo floor</button>
       <button type="button" class="btn btn-quiet btn-sm" id="btn-model-reset">Reset view</button>
       <button type="button" class="btn btn-quiet btn-sm" id="btn-close-model">Close</button>
     </div>
@@ -317,6 +319,10 @@
       <div class="model-pick" id="model-pick" hidden>
         <b class="num" id="pick-key"></b><span class="num" id="pick-time"></span>
         <button type="button" class="btn btn-sm" id="btn-pick-preview">Show in preview</button>
+      </div>
+      <div class="model-pick model-floor" id="model-floor" hidden role="status">
+        <b>Set the floor</b><span class="num" id="floor-count">Click 3 points on the floor</span>
+        <button type="button" class="btn btn-sm" id="btn-floor-cancel">Cancel</button>
       </div>
       <p class="model-hint" id="model-hint">Drag to turn · Shift-drag to move · Scroll to zoom · Click a camera</p>
       <p class="model-empty" id="model-empty" hidden></p>

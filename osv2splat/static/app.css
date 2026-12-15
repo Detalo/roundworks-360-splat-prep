@@ -406,6 +406,8 @@ input[aria-invalid=true] { border-color: var(--red); background: #f7ebe8; }
 .model-body { position: relative; flex: 1; min-height: 0; }
 #model-canvas { display: block; width: 100%; height: 100%; background: var(--paper-sunk); cursor: grab; touch-action: none; }
 #model-canvas.dragging { cursor: grabbing; }
+#model-canvas.floor { cursor: crosshair; }
+.btn[aria-pressed=true] { background: var(--ink); color: var(--paper-raised); border-color: var(--ink); }
 #model-canvas:focus-visible { outline-offset: -3px; }
 .model-pick {
   position: absolute; left: 16px; top: 14px; display: flex; align-items: center; gap: 10px;

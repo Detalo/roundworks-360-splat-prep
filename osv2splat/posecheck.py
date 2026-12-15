@@ -48,7 +48,10 @@ MIN_CHECK_FRAMES = 8     # fewer frames say nothing about what a normal step is
 JUMP = 3.0               # a step faster than this many times the steps around it is a jump
 WINDOW = 4               # steps on either side that set the local speed
 ROT_MAX_DEG = 2.0        # COLMAP vs the camera's attitude; clean models agree within ~1°
-ATT_FIT_MAX = 1.5        # orientation data that fits COLMAP worse than this (median) is not used
+ATT_FIT_MAX = 1.5        # orientation data that fits COLMAP worse than this (median) is not used to judge frames
+LEVEL_FIT_MAX = 4.0      # ... but still levels the model up to this: gravity is averaged over every frame,
+                         # while a wrong data source is off by tens of degrees
+LEVEL_SPREAD_MAX = 2.0   # and only when the frames agree on "up" within this (median)
 BEND_MAX_DEG = 2.0       # a stretch of the model leaning further than this from the rest is bent
 FEW_POINTS = 0.2         # a frame held by fewer points than this share of a normal frame is weak
 MISS_PX = 3.0            # a frame whose points miss it by more than this (median) is wrong
@@ -339,6 +342,142 @@ def levelling(R, Q, X, up):
     return T, float(np.degrees(np.arccos(np.clip((np.trace(A) - 1) / 2, -1, 1)))), spread
 
 
+FLOOR_BACKUP = Path("colmap") / "sparse_before_floor"
+FLOOR_BELOW_MAX = 0.2   # a floor has few points under it (a real one: 1-6 %); a plane through the room has many
+
+
+def fit_floor(picks, cloud, seed=0):
+    """- candidate floor planes near three clicked points, best first: the flattest large set of model
+      points around all three clicks, then around each two of them, so one click that hit a chair or a
+      wall does no harm; each candidate is three points on its plane (for floor_turn)
+    - the clicks themselves come last, and alone when the cloud says nothing"""
+    p = np.asarray(picks, float).reshape(3, 3)
+    xyz = np.asarray(cloud, float)
+    if len(xyz) < 50:
+        return [p]
+    ext = float(np.linalg.norm(np.percentile(xyz, 95, axis=0) - np.percentile(xyz, 5, axis=0)))
+    r, tol = 0.2 * ext, 0.01 * ext
+    dist = np.linalg.norm(xyz[:, None, :] - p[None], axis=2)
+    rng = np.random.default_rng(seed)
+    found = []
+    for sub in ((0, 1, 2), (0, 1), (0, 2), (1, 2)):
+        near = xyz[np.min(dist[:, sub], axis=1) < r]
+        if len(near) < 30:
+            continue
+        best, best_n = None, 0
+        for _ in range(300):
+            a, b, c = near[rng.choice(len(near), 3, replace=False)]
+            n = np.cross(b - a, c - a)
+            if np.linalg.norm(n) < 1e-12:
+                continue
+            n /= np.linalg.norm(n)
+            if np.any(np.abs((p[list(sub)] - a) @ n) > 3 * tol):
+                continue        # every click of this set lies on the plane
+            k = int(np.sum(np.abs((near - a) @ n) < tol))
+            if k > best_n:
+                best, best_n = (a, n), k
+        if best is None:
+            continue
+        a, n = best
+        inl = near[np.abs((near - a) @ n) < tol]
+        m = inl.mean(axis=0)
+        n = np.linalg.svd(inl - m)[2][2]        # least squares over the plane's points
+        u = np.cross(n, [1.0, 0, 0] if abs(n[0]) < 0.9 else [0, 1.0, 0])
+        u /= np.linalg.norm(u)
+        found.append((len(sub), best_n, np.array([m, m + u, m + np.cross(n, u)])))
+    # all three clicks on one flat area wins, unless that area is small next to the one under two of
+    # them (then one click missed the floor); otherwise the largest flat area under two of them
+    most = max((f[1] for f in found), default=0)
+    found.sort(key=lambda f: (f[0] == 3 and f[1] >= max(30, 0.5 * most), f[1]), reverse=True)
+    return [f[2] for f in found] + [p]
+
+
+def floor_turn(points, centres, first_forward, cloud=None):
+    """- rotation that makes the plane through three picked points the floor: its normal, on the
+      cameras' side, becomes up (-y), and the first frame looks along +z, as the automatic levelling does
+    - returns (turn, angle in degrees)"""
+    p = np.asarray(points, float).reshape(3, 3)
+    n = np.cross(p[1] - p[0], p[2] - p[0])
+    span = max(np.linalg.norm(p[1] - p[0]), np.linalg.norm(p[2] - p[0]), np.linalg.norm(p[2] - p[1]))
+    if span < 1e-9 or np.linalg.norm(n) < 0.05 * span * span:
+        raise ValueError("The three points lie almost on one line. Pick them farther apart, like a triangle.")
+    n /= np.linalg.norm(n)
+    if (np.mean(np.asarray(centres, float), axis=0) - p.mean(axis=0)) @ n < 0:
+        n = -n          # the cameras are above the floor
+    if cloud is not None and len(cloud):
+        h = (np.asarray(cloud, float) - p.mean(axis=0)) @ n
+        tol = 0.01 * float(np.ptp(h)) if np.ptp(h) > 0 else 0.0
+        below = float((h < -tol).mean())
+        if below > FLOOR_BELOW_MAX:
+            raise ValueError(f"These three points do not look like the floor: {below * 100:.0f} % of the model's "
+                             "points lie below them. Turn the view so you see the floor and pick points on it, "
+                             "far apart.")
+    A = _turn(n, [0.0, -1.0, 0.0])
+    f = A @ np.asarray(first_forward, float)
+    f[1] = 0.0
+    B = _turn(f / np.linalg.norm(f), [0.0, 0.0, 1.0]) if np.linalg.norm(f) > 1e-6 else np.eye(3)
+    T = B @ A
+    return T, float(np.degrees(np.arccos(np.clip((np.trace(A) - 1) / 2, -1, 1))))
+
+
+def set_floor(project: Path, points=None, undo=False, log=print):
+    """- turn the project's model (sparse/0) so the picked floor is down; the first time, the model as
+      it was is kept in colmap/sparse_before_floor, which undo puts back
+    - also writes points3D.ply again; returns {"angle": degrees} or {"undone": True}"""
+    project = Path(project)
+    say = log
+    log = lambda m, verbose=False: None if verbose else say(m)   # noqa: E731 - run_cmd's log takes verbose
+    model, backup = project / "sparse" / "0", project / FLOOR_BACKUP
+    colmap, env = tool_env("colmap", tool_path("colmap"))
+    if undo:
+        if not (backup / "images.bin").exists():
+            raise ValueError("There is no earlier floor to go back to.")
+        shutil.rmtree(model)
+        shutil.copytree(backup, model)
+        shutil.rmtree(backup)
+        res = {"undone": True}
+    else:
+        if not (model / "images.bin").exists():
+            raise ValueError("This project has no COLMAP model yet.")
+        keys, _, C, R = frame_path(model, {})
+        first = next((r for r in R if r is not None), None)
+        from .colmap_run import read_points_xyz
+        cloud = read_points_xyz(model / "points3D.bin")
+        floor_turn(points, C, [0.0, 0.0, 1.0])      # the clicks themselves must span a triangle
+        fwd = first[:, 2] if first is not None else [0.0, 0.0, 1.0]
+        T, problem = None, None
+        for cand in fit_floor(points, cloud):
+            try:
+                T, angle = floor_turn(cand, C, fwd, cloud)
+                break
+            except ValueError as e:
+                problem = problem or e
+        if T is None:
+            raise problem
+        if not (backup / "images.bin").exists():
+            if backup.exists():
+                shutil.rmtree(backup)
+            shutil.copytree(model, backup)
+        tmp = project / "sparse" / "0_floor"
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        tmp.mkdir(parents=True)
+        tf = tmp / "floor.txt"
+        tf.write_text("1 " + " ".join(f"{v:.17g}" for v in _quat_of(T)) + " 0 0 0\n")   # scale, quaternion, shift
+        run_cmd([colmap, "model_transformer", "--input_path", model, "--output_path", tmp, "--transform_path", tf],
+                log, threading.Event(), env=env)
+        tf.unlink()
+        shutil.rmtree(model)
+        tmp.rename(model)
+        res = {"angle": round(angle, 1)}
+    try:
+        run_cmd([colmap, "model_converter", "--input_path", model, "--output_path", project / "points3D.ply",
+                 "--output_type", "PLY"], log, threading.Event(), env=env)
+    except RuntimeError as e:
+        log(f"Skipped PLY export: {e}")
+    return res
+
+
 def parts(n, breaks):
     """- frame ranges between breaks, largest first"""
     edges = [0, *[b + 1 for b in breaks], n]
@@ -386,6 +525,8 @@ class PoseCheck:
         self.multi = len(set(self.group.values())) > 1
         self.times = {k: t + GROUP_GAP * self.group[k] for k, t in self.raw_times.items()}
         self.attitude = None
+        self.level_att = None   # orientation good enough to level the model, not to judge frames
+        self.picked = False
         self.up = None      # "up" in the camera's world, when its orientation is levelled by gravity
         self.removed = {}   # frame key -> reason
         self.replaced = []  # frame keys that moved when placed again
@@ -437,7 +578,9 @@ class PoseCheck:
         return f"{key} ({src}{self.raw_times[key]:g} s)"
 
     def pick_attitude(self, model: Path):
-        """- the camera's own orientation per frame if the recording has some that fits COLMAP, else None"""
+        """- the camera's own orientation per frame if the recording has some that fits COLMAP, else None
+        - one that fits only loosely (up to LEVEL_FIT_MAX) is kept in level_att, for levelling alone"""
+        self.picked = True
         if self.multi:
             self.log("Pose check: the project holds several recordings; their orientation data is not compared "
                      "yet, so each camera path and its points are checked.")
@@ -450,8 +593,14 @@ class PoseCheck:
         scored = [(attitude_residuals(R, [c.get(k) for k in keys])[1], c, up) for c, up in candidates]
         fit, best, up = min(scored, key=lambda x: x[0])
         if fit > ATT_FIT_MAX:
-            self.log(f"Pose check: the recording's orientation data ({label}) does not match COLMAP "
-                     f"(off by {fit:.1f}° on average), so it is not used; checking the camera path only.")
+            if fit <= LEVEL_FIT_MAX:
+                self.level_att, self.up = best, up
+                self.log(f"Pose check: the recording's orientation data ({label}) matches COLMAP only to "
+                         f"{fit:.1f}° on average: too loose to judge single frames (needs {ATT_FIT_MAX:g}°), "
+                         "so it only levels the model; checking the camera path.")
+            else:
+                self.log(f"Pose check: the recording's orientation data ({label}) does not match COLMAP "
+                         f"(off by {fit:.1f}° on average), so it is not used; checking the camera path only.")
             return None
         self.log(f"Pose check: comparing every frame with the camera's own orientation ({label}, "
                  f"matches COLMAP to {fit:.1f}° on average).")
@@ -672,16 +821,21 @@ class PoseCheck:
 
     def level(self, model: Path) -> Path:
         """- the model turned so that down is down, when the camera's orientation is levelled by gravity"""
-        if self.attitude is None:
+        if not self.picked:
             self.attitude = self.pick_attitude(model)
-        if not self.attitude or self.up is None:
+        att = self.attitude or self.level_att
+        if not att or self.up is None:
             self.log("Levelling: the recording has no orientation levelled by gravity; the model keeps "
-                     "COLMAP's orientation.")
+                     "COLMAP's orientation. Set the floor in the 3D view if it lies askew.")
             return model
         keys, _, _, R = frame_path(model, self.times)
-        Q = [self.attitude.get(k) for k in keys]
+        Q = [att.get(k) for k in keys]
         _, _, X = attitude_residuals(R, Q)
         T, tilt, spread = levelling(R, Q, X, self.up)
+        if spread > LEVEL_SPREAD_MAX:
+            self.log(f"Levelling skipped: the frames disagree on where up is ({spread:.1f}°, at most "
+                     f"{LEVEL_SPREAD_MAX:g}°). Set the floor in the 3D view if the model lies askew.")
+            return model
         if np.allclose(T, np.eye(3), atol=1e-6):
             return model
         self.work.mkdir(parents=True, exist_ok=True)
@@ -704,8 +858,9 @@ class PoseCheck:
             return
         # top view: "up" from the camera's gravity-levelled orientation, else the flattest axis of the path
         up, source = None, "estimated from the camera path"
-        if self.attitude and self.up is not None and len(keys1) >= MIN_CHECK_FRAMES:
-            Q = [self.attitude.get(k) for k in keys1]
+        att = self.attitude or self.level_att
+        if att and self.up is not None and len(keys1) >= MIN_CHECK_FRAMES:
+            Q = [att.get(k) for k in keys1]
             _, _, X = attitude_residuals(R1, Q)
             ups = [R1[i] @ X.T @ Q[i].T @ np.asarray(self.up) for i in range(len(keys1)) if Q[i] is not None]
             if ups:

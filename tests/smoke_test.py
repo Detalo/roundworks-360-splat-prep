@@ -107,6 +107,39 @@ check("levelling: up becomes -y, first frame looks along +z",
       np.allclose(up_now / np.linalg.norm(up_now), [0, -1, 0], atol=1e-6) and abs(look[0]) < 1e-6 and look[2] > 0,
       f"up {np.round(up_now, 4)}, look {np.round(look, 4)}")
 
+from osv2splat.posecheck import fit_floor, floor_turn  # noqa: E402
+
+# a tilted room: a floor, a wall and some clutter, cameras walking 1.5 above the floor
+tilt = _so3(np.eye(3) + 0.6 * rng.normal(size=(3, 3)))
+floor_pts = np.c_[rng.uniform(-5, 5, 3000), np.zeros(3000), rng.uniform(-5, 5, 3000)]
+wall_pts = np.c_[rng.uniform(-5, 5, 1500), -rng.uniform(0, 3, 1500), np.full(1500, 5.0)]
+clutter = np.c_[rng.uniform(-5, 5, 300), -rng.uniform(0, 3, 300), rng.uniform(-5, 5, 300)]
+room = np.r_[floor_pts, wall_pts, clutter] @ tilt.T          # room frame: y down, floor at y = 0
+cams = np.c_[np.linspace(-3, 3, 20), np.full(20, -1.5), np.zeros(20)] @ tilt.T
+fwd = tilt @ np.array([1.0, 0.0, 0.0])
+floor_up = tilt @ np.array([0.0, -1.0, 0.0])
+clicks = np.array([[-4, 0, -4], [4, 0, -3], [0, 0, 4]], float) @ tilt.T
+T, angle = floor_turn(clicks, cams, fwd, room)
+look = T @ fwd
+check("set floor: the clicked floor becomes level, the first frame looks along +z",
+      np.allclose(T @ floor_up, [0, -1, 0], atol=1e-6) and abs(look[0]) < 1e-6 and look[2] > 0,
+      f"up {np.round(T @ floor_up, 4)}, look {np.round(look, 4)}")
+try:
+    floor_turn(np.array([[0, 0, 0], [1, 0, 0], [2, 0, 1e-4]]) @ tilt.T, cams, fwd)
+    check("set floor: three points on a line are refused", False)
+except ValueError:
+    check("set floor: three points on a line are refused", True)
+try:
+    floor_turn(np.array([[-4, -1.0, -4], [4, -1.0, -3], [0, -1.0, 4]]) @ tilt.T, cams, fwd, room)   # a table top under the cameras
+    check("set floor: a plane with much of the model below it is refused", False)
+except ValueError:
+    check("set floor: a plane with much of the model below it is refused", True)
+stray = clicks.copy()
+stray[2] = np.array([0.5, -2.0, 5.0]) @ tilt.T                   # the third click hit the wall
+T2, _ = floor_turn(fit_floor(stray, room)[0], cams, fwd, room)
+err = np.degrees(np.arccos(np.clip((T2 @ floor_up) @ [0, -1, 0], -1, 1)))
+check("set floor: one click on the wall still finds the floor", err < 1.0, f"{err:.2f}° off")
+
 from osv2splat.posecheck import blurred  # noqa: E402
 
 sharp = {f"f{i:05d}": 100.0 + 10 * np.sin(i) for i in range(1, 31)}

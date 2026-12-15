@@ -733,6 +733,7 @@ def run_colmap(project: Path, opts: dict, progress, log, cancel: threading.Event
     out = project / "sparse" / "0"
     if out.exists():
         shutil.rmtree(out)
+    shutil.rmtree(project / "colmap" / "sparse_before_floor", ignore_errors=True)   # a floor set on the old model
     out.parent.mkdir(exist_ok=True)
     shutil.copytree(best, out)
     pose.move_removed()
