@@ -182,6 +182,8 @@ input[type=checkbox], input[type=range] { accent-color: var(--ink); }
   border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.55);
   transform: translate(-50%, -50%); display: none;
 }
+/* painting the COLMAP-only layer: a dashed brush, like its lighter hatch */
+.print[data-layer=colmap] .cursor { border-style: dashed; }
 .print-empty {
   position: absolute; inset: 0; z-index: 5;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;

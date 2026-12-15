@@ -193,7 +193,7 @@ class ViewMaps:
 
     GRID = 4  # lens projection is computed every GRID pixels and interpolated in between
 
-    def __init__(self, view: View, lens, tmax, eq_mask=None):
+    def __init__(self, view: View, lens, tmax, eq_mask=None, eq_align=None, margin_deg=0.0):
         self.view = view
         s, g = view.size, self.GRID
         # projection is smooth: every 4th pixel + bilinear stays within ~0.03 px;
@@ -212,15 +212,28 @@ class ViewMaps:
         u = u + view.lens * lens.width
         self.map1, self.map2 = cv2.convertMaps(u, v, cv2.CV_16SC2)
         valid = ok.astype(np.uint8) * 255
-        if eq_mask is not None:
-            H, W = eq_mask.shape[:2]
-            d_rig = view_rays(view) @ view.R_rig_from_view().T
-            eu, ev = dirs_to_equirect(d_rig, W, H)
-            m = cv2.remap(eq_mask, eu, ev, cv2.INTER_NEAREST, borderMode=cv2.BORDER_WRAP)
-            valid = np.minimum(valid, m)
-        # erode a little so feature detectors never sit on the mask edge
-        self.mask = cv2.erode(valid, np.ones((5, 5), np.uint8))
+        eu = ev = None
+
+        def painted(eq):
+            nonlocal eu, ev
+            if eu is None:
+                d_rig = view_rays(view) @ view.R_rig_from_view().T
+                eu, ev = dirs_to_equirect(d_rig, eq.shape[1], eq.shape[0])
+            return cv2.remap(eq, eu, ev, cv2.INTER_NEAREST, borderMode=cv2.BORDER_WRAP)
+
+        # mask for training: the painted mask, eroded a little so nothing sits on its edge
+        m = valid if eq_mask is None else np.minimum(valid, painted(eq_mask))
+        self.mask = cv2.erode(m, np.ones((5, 5), np.uint8))
         self.keep_fraction = float((self.mask > 0).mean())
+        # mask for COLMAP: also what is masked for COLMAP only, and the painted area grown by
+        # margin_deg (measured in this view, so it is the same angle everywhere; the lens rim is not grown)
+        if eq_align is None and (eq_mask is None or margin_deg <= 0):
+            self.align_mask = self.mask
+        else:
+            a = painted(eq_align if eq_align is not None else eq_mask)
+            self.align_mask = cv2.erode(np.minimum(valid, grow_masked(a, margin_px(view.focal, margin_deg))),
+                                        np.ones((5, 5), np.uint8))
+        self.align_keep_fraction = float((self.align_mask > 0).mean())
 
     def render(self, frame_bgr, table=None):
         """- side-by-side frame -> this view, brightness table applied, masked area black"""
@@ -230,6 +243,38 @@ class ViewMaps:
             img = cv2.LUT(img, table)  # brightness correction; before masking so masked stays black
         img[self.mask == 0] = 0
         return img
+
+
+def margin_px(focal, deg):
+    """- pixels a margin of deg degrees spans at the centre of a view with this focal length"""
+    return int(round(focal * np.tan(np.radians(max(0.0, deg))))) if deg > 0 else 0
+
+
+def grow_masked(keep, r):
+    """- keep mask (255 = keep) with the masked area grown by r pixels (a disc)"""
+    if r <= 0:
+        return keep
+    return cv2.erode(keep, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1)),
+                     borderType=cv2.BORDER_REPLICATE)
+
+
+def grow_masked_eq(keep, deg):
+    """- equirect keep mask with the masked area grown by about deg degrees (exact at the horizon,
+      narrower sideways towards the poles; for estimates, the views use the exact margin)"""
+    if keep is None or deg <= 0:
+        return keep
+    return grow_masked(keep, int(round(deg * keep.shape[1] / 360)))
+
+
+def combine_masks(*masks):
+    """- keep masks (255 = keep) combined: kept only where every one keeps; None when all are None"""
+    ms = [m for m in masks if m is not None]
+    if not ms:
+        return None
+    out = ms[0]
+    for m in ms[1:]:
+        out = np.minimum(out, m)
+    return out
 
 
 _preview_maps: dict = {}

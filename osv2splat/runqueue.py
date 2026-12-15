@@ -68,7 +68,7 @@ def snapshot():
         return {"entries": [dict(e) for e in _state["entries"]], "paused": _state["paused"]}
 
 
-def add(path, project, opts, mask_png: bytes | None, units, label):
+def add(path, project, opts, mask_png: bytes | None, units, label, extra_png: bytes | None = None):
     """- queue one run; returns the entry (with the project folder it will really use)"""
     with _lock:
         # adding to a project's frames needs that very folder; everything else gets its own
@@ -80,9 +80,18 @@ def add(path, project, opts, mask_png: bytes | None, units, label):
             MASK_DIR.mkdir(parents=True, exist_ok=True)
             (MASK_DIR / f"{e['id']}.png").write_bytes(mask_png)
             e["mask"] = True
+        if extra_png:
+            MASK_DIR.mkdir(parents=True, exist_ok=True)
+            (MASK_DIR / f"{e['id']}_colmap.png").write_bytes(extra_png)
+            e["mask_colmap"] = True
         _state["entries"].append(e)
         _save()
     return e
+
+
+def _drop_masks(entry_id):
+    for n in (f"{entry_id}.png", f"{entry_id}_colmap.png"):
+        (MASK_DIR / n).unlink(missing_ok=True)
 
 
 def remove(entry_id):
@@ -93,7 +102,7 @@ def remove(entry_id):
         if e["status"] == "running":
             raise ValueError("This run is going now: cancel it first.")
         _state["entries"].remove(e)
-        (MASK_DIR / f"{entry_id}.png").unlink(missing_ok=True)
+        _drop_masks(entry_id)
         _save()
 
 
@@ -101,7 +110,7 @@ def clear_finished():
     with _lock:
         for e in [x for x in _state["entries"] if x["status"] not in ("waiting", "running")]:
             _state["entries"].remove(e)
-            (MASK_DIR / f"{e['id']}.png").unlink(missing_ok=True)
+            _drop_masks(e["id"])
         _save()
 
 
@@ -141,7 +150,10 @@ def _tick(jobs, start_job, get_info, decode_png):
             mask = None
             if e.get("mask"):
                 mask = decode_png((MASK_DIR / f"{e['id']}.png").read_bytes())
-            job = start_job(info.path, Path(e["project"]), e["options"], mask, e.get("units"))
+            extra = None
+            if e.get("mask_colmap"):
+                extra = decode_png((MASK_DIR / f"{e['id']}_colmap.png").read_bytes())
+            job = start_job(info.path, Path(e["project"]), e["options"], mask, e.get("units"), extra)
         except Exception as ex:  # noqa: BLE001 - a broken entry must not stop the queue
             e["status"] = "error"
             e["message"] = str(ex)

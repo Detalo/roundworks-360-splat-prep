@@ -289,19 +289,32 @@ class PlainView:
     - same interface as geometry.ViewMaps
     """
 
-    def __init__(self, info, size, eq_mask=None):
+    def __init__(self, info, size, eq_mask=None, eq_align=None, margin_deg=0.0):
         w, h = info.lenses[0].width, info.lenses[0].height
         s = min(1.0, size / max(w, h))
         self.out = (max(2, int(round(w * s))), max(2, int(round(h * s))))
         # yaw/pitch/fov are only stored in views.json; COLMAP solves the real intrinsics
         self.view = g.View("cam", 0, 0.0, 0.0, 60.0, max(self.out))
+
+        def cut(eq):
+            x0, y0, bw, bh = g.fit_box(w, h, eq.shape[1], eq.shape[0])
+            return cv2.resize(eq[y0:y0 + bh, x0:x0 + bw], self.out, interpolation=cv2.INTER_NEAREST), bw
+
         mask = np.full(self.out[::-1], 255, np.uint8)
         if eq_mask is not None:
-            x0, y0, bw, bh = g.fit_box(w, h, eq_mask.shape[1], eq_mask.shape[0])
-            mask = cv2.resize(eq_mask[y0:y0 + bh, x0:x0 + bw], self.out, interpolation=cv2.INTER_NEAREST)
-            mask = cv2.erode(mask, np.ones((5, 5), np.uint8))
+            mask = cv2.erode(cut(eq_mask)[0], np.ones((5, 5), np.uint8))
         self.mask = mask
         self.keep_fraction = float((mask > 0).mean())
+        # COLMAP's mask; a plain video's field of view is unknown, so the margin is as wide as it
+        # looks in the preview, where 360° span its full width
+        src = eq_align if eq_align is not None else eq_mask
+        if src is None or (eq_align is None and margin_deg <= 0):
+            self.align_mask = mask
+        else:
+            a, bw = cut(src)
+            r = int(round(margin_deg / 360 * src.shape[1] * self.out[0] / bw)) if margin_deg > 0 else 0
+            self.align_mask = cv2.erode(g.grow_masked(a, r), np.ones((5, 5), np.uint8))
+        self.align_keep_fraction = float((self.align_mask > 0).mean())
 
     def render(self, frame_bgr, table=None):
         img = frame_bgr if frame_bgr.shape[1::-1] == self.out else cv2.resize(frame_bgr, self.out, interpolation=cv2.INTER_AREA)
@@ -312,10 +325,31 @@ class PlainView:
         return img
 
 
-def plan_views(info, opts, eq_mask):
-    """- (views to write, names of views dropped because they are mostly masked)"""
+# COLMAP's mask is the painted one grown by this many degrees: a mask that misses you by a little
+# still keeps COLMAP off you, and the trainers lose nothing around it
+ALIGN_MARGIN = 3.0
+
+
+def align_margin(opts):
+    """- the margin in degrees a run uses (the default when the options leave it out)"""
+    v = opts.get("align_margin")
+    return ALIGN_MARGIN if v is None else max(0.0, float(v))
+
+
+def align_mask(eq_mask, eq_extra):
+    """- equirect mask for COLMAP before the margin: the training mask plus what is masked for COLMAP only"""
+    if eq_mask is not None and eq_extra is not None and eq_extra.shape[:2] != eq_mask.shape[:2]:
+        eq_extra = cv2.resize(eq_extra, eq_mask.shape[1::-1], interpolation=cv2.INTER_NEAREST)
+    return g.combine_masks(eq_mask, eq_extra)
+
+
+def plan_views(info, opts, eq_mask, eq_extra=None):
+    """- (views to write, names of views dropped because they are mostly masked)
+    - a view is dropped by the training mask; the COLMAP-only mask never drops one"""
+    margin = align_margin(opts)
+    eq_align = align_mask(eq_mask, eq_extra) if eq_extra is not None else None
     if info.kind == "video":
-        v = PlainView(info, int(opts["size"]), eq_mask)
+        v = PlainView(info, int(opts["size"]), eq_mask, eq_align, margin)
         return ([v], []) if v.keep_fraction >= opts.get("min_keep", 0.3) else ([], ["cam"])
     views = g.make_views(opts["preset"], int(opts["size"]), g.lens_indices(opts.get("lenses")))
     circle = opts.get("circle", g.DEFAULT_CIRCLE)
@@ -323,21 +357,22 @@ def plan_views(info, opts, eq_mask):
     # per run in the app). Only the last set is kept: 10 views at 1600 px are ~150 MB.
     key = (tuple((v.name, v.yaw, v.pitch, v.fov, v.size) for v in views), circle,
            tuple((L.fx, L.fy, L.cx, L.cy, tuple(L.k), L.width) for L in info.lenses),
-           hashlib.sha1(eq_mask.tobytes()).hexdigest() if eq_mask is not None else None)
+           hashlib.sha1(eq_mask.tobytes()).hexdigest() if eq_mask is not None else None,
+           hashlib.sha1(eq_align.tobytes()).hexdigest() if eq_align is not None else None, margin)
     if _maps_cache["key"] == key:
         maps = _maps_cache["maps"]
     else:
         maps = []
         for v in views:
             lens = info.lenses[v.lens]
-            maps.append(g.ViewMaps(v, lens, g.theta_max(lens, circle), eq_mask))
+            maps.append(g.ViewMaps(v, lens, g.theta_max(lens, circle), eq_mask, eq_align, margin))
         _maps_cache.update(key=key, maps=maps)
     keep = [m for m in maps if m.keep_fraction >= opts.get("min_keep", 0.3)]
     dropped = [m.view.name for m in maps if m.keep_fraction < opts.get("min_keep", 0.3)]
     return keep, dropped
 
 
-def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: threading.Event):
+def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: threading.Event, eq_extra=None):
     """- extract the frames of one run into the project folder (layout below)
     - writes colmap/views.json and colmap/image_list.txt for the COLMAP stage"""
     t_start = time.perf_counter()
@@ -381,18 +416,30 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
                            f"better 10 or more: choose a longer range or more frames per second.")
     quality = int(opts.get("jpeg_quality", 95))
 
-    maps, dropped = plan_views(info, opts, eq_mask)
+    maps, dropped = plan_views(info, opts, eq_mask, eq_extra)
+    margin = align_margin(opts)
+    # what COLMAP, the sharpness score and the lens matching look at: the training mask, what is
+    # masked for COLMAP only, and the margin (here roughly; each view gets it exactly)
+    eq_look = g.grow_masked_eq(align_mask(eq_mask, eq_extra), margin)
     if not maps:
         raise RuntimeError("Every view is almost fully masked. Make the mask smaller.")
     log(f"{len(maps)} views per frame: {', '.join(m.view.name for m in maps)}")
     if dropped:
         log(f"Skipped because mostly masked: {', '.join(dropped)}")
+    if any(m.align_mask is not m.mask for m in maps):
+        tm = np.mean([m.keep_fraction for m in maps])
+        am = np.mean([m.align_keep_fraction for m in maps])
+        why = ([f"the mask grown by {margin:g}°"] if margin > 0 else []) + (
+            ["what is masked for COLMAP only"] if eq_extra is not None and (eq_extra < 128).any() else [])
+        log(f"Masks: the trainers see {tm * 100:.0f} % of the views, COLMAP {am * 100:.0f} % "
+            f"({' plus '.join(why)}).")
 
     # Layout (names are unique across views, e.g. L0_C/L0_C_f00001.jpg):
     #   images/<view>/<view>_fNNNNN.jpg          the images
     #   images/masks/<view>_fNNNNN.png           masks where Brush looks (next to the view folders)
     #   masks/<view>/<view>_fNNNNN.png           same masks in the usual COLMAP-dataset place
-    #   colmap/masks/<view>/<view>_fNNNNN.jpg.png  masks for COLMAP's feature extraction
+    #   colmap/masks/<view>/<view>_fNNNNN.jpg.png  masks for COLMAP's feature extraction: wider (margin,
+    #                                              areas masked for COLMAP only), the images are not blacked there
     #   colmap/image_list.txt                    keeps COLMAP away from images/masks
     img_dir = project / "images"
     msk_dir = project / "masks"
@@ -427,6 +474,8 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
         for d in (img_dir, msk_dir, cmsk_dir):
             (d / m.view.name).mkdir(parents=True, exist_ok=True)
     mask_png = {m.view.name: cv2.imencode(".png", m.mask)[1].tobytes() for m in maps}
+    align_png = {m.view.name: (mask_png[m.view.name] if m.align_mask is m.mask else
+                               cv2.imencode(".png", m.align_mask)[1].tobytes()) for m in maps}
 
     # brightness: even out exposure and white balance over time, match back lens to front lens
     from .osv import read_exposure, read_white_balance
@@ -496,7 +545,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
     elif len(lenses) == 1:
         log(f"Only the {'front' if lenses[0] == 0 else 'back'} lens is used.")
     # matching the back lens to the front only matters when both end up in the images
-    matcher = (LensMatcher(info, eq_mask, lut_applied)
+    matcher = (LensMatcher(info, eq_look, lut_applied)
                if opts.get("match_lenses", True) and len(lenses) == 2 else None)
     if matcher is not None and not matcher.ok:
         log("Lens matching off: the mask covers the strip both lenses see.")
@@ -526,7 +575,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
 
     w, h = frame_size(info)
     fsize = w * h * 3
-    score = Sharpness(info, eq_mask, lenses)
+    score = Sharpness(info, eq_look, lenses)
     # remap, LUT and JPEG encoding release the GIL, so writing scales with the cores; each task
     # holds one full side-by-side frame (~88 MB), so at most 6 are in flight
     pool = ThreadPoolExecutor(max_workers=max(2, min(6, os.cpu_count() or 4)))
@@ -541,8 +590,9 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
             # full colour resolution (4:4:4) instead of the usual half: +0.6 dB, files 12-18 % larger
             imwrite(img_dir / v / f"{name}.jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality,
                     cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
-            png = mask_png[v]
-            for path in (msk_dir / v / f"{name}.png", cmsk_dir / v / f"{name}.jpg.png", brush_dir / f"{name}.png"):
+            # training masks where the trainers look; COLMAP's own, wider one apart
+            for path, png in ((msk_dir / v / f"{name}.png", mask_png[v]), (brush_dir / f"{name}.png", mask_png[v]),
+                              (cmsk_dir / v / f"{name}.jpg.png", align_png[v])):
                 with open(path, "wb") as f:
                     f.write(png)
 
@@ -823,7 +873,7 @@ def extract(info, project: Path, opts: dict, eq_mask, progress, log, cancel: thr
         "sources": sources,
         "views": [{"name": m.view.name, "lens": m.view.lens, "yaw": m.view.yaw, "pitch": m.view.pitch,
                    "fov": m.view.fov, "size": m.view.size, "focal": m.view.focal,
-                   "keep": round(m.keep_fraction, 3)} for m in maps],
+                   "keep": round(m.keep_fraction, 3), "keep_colmap": round(m.align_keep_fraction, 3)} for m in maps],
         "frames": all_frames,
     }
     (project / "colmap").mkdir(exist_ok=True)

@@ -19,6 +19,7 @@ const state = {
   plan: null,
   log: [],
   dirtyMask: false,
+  layer: "train",      // the mask layer painted on: "train" (splat and COLMAP) or "colmap" (COLMAP only)
 };
 
 /* ---------------------------------------------------------------- api */
@@ -83,7 +84,11 @@ function saveLocal() {
 function saveMaskLocal() {
   const p = $("osv-path").value;
   if (!p) return;
-  try { localStorage.setItem(LS + ":mask:" + p, maskCanvas.toDataURL("image/png")); } catch (_) { /* quota */ }
+  try {
+    localStorage.setItem(LS + ":mask:" + p, maskCanvas.toDataURL("image/png"));
+    if (layerEmpty(cctx)) localStorage.removeItem(LS + ":maskc:" + p);
+    else localStorage.setItem(LS + ":maskc:" + p, colmapCanvas.toDataURL("image/png"));
+  } catch (_) { /* quota */ }
 }
 function loadLocal() {
   try { return JSON.parse(localStorage.getItem(LS) || "{}"); } catch (_) { return {}; }
@@ -121,6 +126,7 @@ function readOptions() {
     trainer: $("trainer").value,
     steps: Number($("steps").value) || 30000,
     colmap_device: $("colmap-device").value,
+    align_margin: Math.max(0, Math.min(20, Number($("align-margin").value) || 0)),
     max_res: Number($("max-res").value) || 0,
     match_exposure: $("match-exposure").checked,
     match_lenses: $("match-lenses").checked,
@@ -155,6 +161,7 @@ function applyOptions(o) {
   if (o.steps) $("steps").value = o.steps;
   if (o.match_exposure != null) $("match-exposure").checked = o.match_exposure;
   if (o.colmap_device) $("colmap-device").value = o.colmap_device;
+  if (o.align_margin != null) $("align-margin").value = o.align_margin;
   if (o.max_res != null) $("max-res").value = String(o.max_res);
   if (o.match_lenses != null) $("match-lenses").checked = o.match_lenses;
   if (o.pose_check != null) $("pose-check").checked = o.pose_check;
@@ -177,7 +184,7 @@ const LEVEL_NOTE = {
 };
 // what Reset settings puts back; not the recording, project, range, colours, exposure switch or trainer
 const RESET_KEYS = ["fps", "candidates", "frame_source", "preset", "lenses", "size", "min_keep", "mapper", "matcher",
-  "colmap_device", "steps", "max_res", "match_lenses", "pose_check", "measure_quality"];
+  "colmap_device", "align_margin", "steps", "max_res", "match_lenses", "pose_check", "measure_quality"];
 const DEFAULTS = readOptions();   // the form as the page ships it, before saved options are applied
 function levelOf(o) {
   return Object.keys(LEVELS).find((k) => Object.entries(LEVELS[k]).every(([key, v]) => o[key] === v)) || null;
@@ -201,16 +208,39 @@ $("btn-reset").addEventListener("click", () => {
 });
 
 /* ---------------------------------------------------------------- mask */
-// - offscreen canvas holds the mask: alpha = ignored area
-// - visible canvas shows it hatched with a red rim
+// - two offscreen canvases, alpha = ignored area: the mask for the splat and COLMAP, and the
+//   areas masked for COLMAP only (sky, water, trees in the wind)
+// - COLMAP also ignores a margin around the first (Mask margin, in degrees)
+// - visible canvas: the mask hatched with a red rim; what only COLMAP ignores in a light
+//   cross-hatch with an ink rim
 // - the canvas wraps at ±180°, so strokes are stamped three times
-const maskCanvas = document.createElement("canvas");   // alpha = ignored area
-maskCanvas.width = W; maskCanvas.height = H;
-const mctx = maskCanvas.getContext("2d");
+function layerCanvas() {
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  return [c, c.getContext("2d", { willReadFrequently: true })];
+}
+const [maskCanvas, mctx] = layerCanvas();       // splat and COLMAP
+const [colmapCanvas, cctx] = layerCanvas();     // COLMAP only
+const [lookCanvas, lctx] = layerCanvas();       // everything COLMAP ignores: mask + margin + COLMAP only
+const paintCtx = () => (state.layer === "colmap" ? cctx : mctx);
 const view = $("mask-view");
 const vctx = view.getContext("2d");
-let hatch = null;
+let hatch = null, lightHatch = null;
 
+// COLMAP-only areas: a light hatch the other way, so they read as "less" than the mask
+function makeLightHatch() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 12;
+  const x = c.getContext("2d");
+  x.fillStyle = "rgba(239,240,238,0.22)";
+  x.fillRect(0, 0, 12, 12);
+  x.strokeStyle = "rgba(28,29,31,0.55)";
+  x.lineWidth = 1.5;
+  x.beginPath();
+  for (let i = -12; i <= 24; i += 6) { x.moveTo(i, 0); x.lineTo(i + 12, 12); }
+  x.stroke();
+  return vctx.createPattern(c, "repeat");
+}
 function makeHatch() {
   const c = document.createElement("canvas");
   c.width = c.height = 16;
@@ -227,26 +257,66 @@ function makeHatch() {
 const rimCanvas = document.createElement("canvas");
 rimCanvas.width = W; rimCanvas.height = H;
 const rctx = rimCanvas.getContext("2d");
-function drawMaskView() {
-  hatch = hatch || makeHatch();
-  // red boundary: the mask grown by 3px, minus the mask itself
-  rctx.clearRect(0, 0, W, H);
+const RIM = [[-3, 0], [3, 0], [0, -3], [0, 3], [-2, -2], [2, 2], [-2, 2], [2, -2]];
+const RING = Array.from({ length: 16 }, (_, i) => [Math.cos((i * Math.PI) / 8), Math.sin((i * Math.PI) / 8)]);
+// - lookCanvas = the mask grown by the margin (a disc of shifted copies, wrapping at ±180°),
+//   plus the COLMAP-only layer; the margin in pixels holds at the horizon, like the server's estimate
+function updateLook() {
+  const r = (Number($("align-margin").value) || 0) * (W / 360);
+  lctx.globalCompositeOperation = "source-over";
+  lctx.clearRect(0, 0, W, H);
+  lctx.drawImage(maskCanvas, 0, 0);
+  if (r >= 1) {
+    for (const f of r > 6 ? [1, 0.66, 0.33] : [1]) {
+      for (const [cx, cy] of RING) {
+        for (const wx of [0, -W, W]) lctx.drawImage(maskCanvas, wx + cx * r * f, cy * r * f);
+      }
+    }
+  }
+  lctx.drawImage(colmapCanvas, 0, 0);
+}
+// - rim of a layer: the layer grown by 3 px, minus itself, in one colour
+function drawRim(src, colour) {
   rctx.globalCompositeOperation = "source-over";
-  for (const [dx, dy] of [[-3, 0], [3, 0], [0, -3], [0, 3], [-2, -2], [2, 2], [-2, 2], [2, -2]]) rctx.drawImage(maskCanvas, dx, dy);
+  rctx.clearRect(0, 0, W, H);
+  for (const [dx, dy] of RIM) rctx.drawImage(src, dx, dy);
   rctx.globalCompositeOperation = "source-in";
-  rctx.fillStyle = "#c8372d";
+  rctx.fillStyle = colour;
   rctx.fillRect(0, 0, W, H);
   rctx.globalCompositeOperation = "destination-out";
-  rctx.drawImage(maskCanvas, 0, 0);
-  // hatched interior
-  vctx.clearRect(0, 0, W, H);
+  rctx.drawImage(src, 0, 0);
+  rctx.globalCompositeOperation = "source-over";
+  vctx.drawImage(rimCanvas, 0, 0);
+}
+function fillLayer(src, pattern) {
   vctx.globalCompositeOperation = "source-over";
-  vctx.drawImage(maskCanvas, 0, 0);
+  vctx.drawImage(src, 0, 0);
   vctx.globalCompositeOperation = "source-in";
-  vctx.fillStyle = hatch;
+  vctx.fillStyle = pattern;
   vctx.fillRect(0, 0, W, H);
   vctx.globalCompositeOperation = "source-over";
-  vctx.drawImage(rimCanvas, 0, 0);
+}
+const [hatchCanvas, hctx] = layerCanvas();
+function drawMaskView() {
+  hatch = hatch || makeHatch();
+  lightHatch = lightHatch || makeLightHatch();
+  updateLook();
+  vctx.clearRect(0, 0, W, H);
+  // what only COLMAP ignores (margin, COLMAP-only layer): light cross-hatch, thin ink rim
+  fillLayer(lookCanvas, lightHatch);
+  drawRim(lookCanvas, "rgba(28,29,31,0.85)");
+  // the mask on top: dark hatch, red rim
+  vctx.globalCompositeOperation = "destination-out";
+  vctx.drawImage(maskCanvas, 0, 0);
+  vctx.globalCompositeOperation = "source-over";
+  hctx.globalCompositeOperation = "source-over";
+  hctx.clearRect(0, 0, W, H);
+  hctx.drawImage(maskCanvas, 0, 0);
+  hctx.globalCompositeOperation = "source-in";
+  hctx.fillStyle = hatch;
+  hctx.fillRect(0, 0, W, H);
+  vctx.drawImage(hatchCanvas, 0, 0);
+  drawRim(maskCanvas, "#c8372d");
 }
 function maskFraction() {
   const d = mctx.getImageData(0, 0, W, H).data;
@@ -263,14 +333,15 @@ function maskFraction() {
   return n / tot;
 }
 function stamp(x, y, r, erase) {
-  mctx.globalCompositeOperation = erase ? "destination-out" : "source-over";
-  mctx.fillStyle = "#000";
+  const c = paintCtx();
+  c.globalCompositeOperation = erase ? "destination-out" : "source-over";
+  c.fillStyle = "#000";
   for (const dx of [0, -W, W]) {
-    mctx.beginPath();
-    mctx.arc(x + dx, y, r, 0, Math.PI * 2);
-    mctx.fill();
+    c.beginPath();
+    c.arc(x + dx, y, r, 0, Math.PI * 2);
+    c.fill();
   }
-  mctx.globalCompositeOperation = "source-over";
+  c.globalCompositeOperation = "source-over";
 }
 function strokeTo(a, b, r, erase) {
   const d = Math.hypot(b.x - a.x, b.y - a.y);
@@ -286,10 +357,21 @@ function maskBelow(deg) {
   mctx.fillRect(0, y0, W, H - y0);
   maskChanged(true);
 }
+function layerEmpty(ctx) {
+  const d = ctx.getImageData(0, 0, W, H).data;
+  for (let i = 3; i < d.length; i += 4) if (d[i] > 127) return false;
+  return true;
+}
 function maskDataURL() {
-  const d = mctx.getImageData(0, 0, W, H).data;
-  for (let i = 3; i < d.length; i += 4) if (d[i] > 127) return maskCanvas.toDataURL("image/png");
-  return null;
+  return layerEmpty(mctx) ? null : maskCanvas.toDataURL("image/png");
+}
+function colmapMaskDataURL() {
+  return layerEmpty(cctx) ? null : colmapCanvas.toDataURL("image/png");
+}
+function setLayer(layer) {
+  state.layer = layer;
+  setSeg($("layer-seg"), layer);
+  print.dataset.layer = layer;
 }
 let planTimer = null;
 function maskChanged(commit) {
@@ -410,7 +492,7 @@ async function refreshPlan() {
     state.plan = await api("/api/plan", {
       path: state.info.path, preset: o.preset, lenses: o.lenses, fps: o.fps, start: o.start, end: o.end,
       frame_source: o.frame_source, candidates: o.candidates,
-      min_keep: o.min_keep, mask: maskDataURL(),
+      min_keep: o.min_keep, mask: maskDataURL(), mask_colmap: colmapMaskDataURL(), align_margin: o.align_margin,
     });
   } catch (e) {
     state.plan = null;
@@ -439,7 +521,9 @@ function renderViewList() {
     const n = document.createElement("b"); n.textContent = v.name.replace("_", " ");
     const k = document.createElement("span"); k.textContent = v.used ? `${Math.round(v.keep * 100)} %` : "skipped";
     b.append(n, k);
-    b.title = v.used ? `${Math.round(v.keep * 100)} % of this view is kept` : "Mostly masked, so this view is skipped";
+    const kc = v.keep_colmap != null && Math.round(v.keep_colmap * 100) !== Math.round(v.keep * 100)
+      ? `, ${Math.round(v.keep_colmap * 100)} % for COLMAP` : "";
+    b.title = v.used ? `${Math.round(v.keep * 100)} % of this view is kept${kc}` : "Mostly masked, so this view is skipped";
     for (const ev of ["mouseenter", "focus"]) b.addEventListener(ev, () => { if ($("show-views").checked) isolate(v.name); });
     for (const ev of ["mouseleave", "blur"]) b.addEventListener(ev, () => isolate(null));
     box.append(b);
@@ -658,12 +742,13 @@ async function openPath(path, { quiet = false } = {}) {
     tr.value = state.t;
     $("btn-set-start").disabled = $("btn-set-end").disabled = false;
     // restore this file's mask
-    mctx.clearRect(0, 0, W, H);
-    const saved = localStorage.getItem(LS + ":mask:" + info.path);
-    if (saved) {
+    for (const [ctx, key] of [[mctx, ":mask:"], [cctx, ":maskc:"]]) {
+      ctx.clearRect(0, 0, W, H);
+      const saved = localStorage.getItem(LS + key + info.path);
+      if (!saved) continue;
       const im = new Image();
       await new Promise((res) => { im.onload = res; im.onerror = res; im.src = saved; });
-      mctx.drawImage(im, 0, 0, W, H);
+      ctx.drawImage(im, 0, 0, W, H);
     }
     drawMaskView();
     updateTime();
@@ -998,6 +1083,7 @@ async function run(stagesOverride) {
     const r = await api("/api/run", {
       path: state.info ? state.info.path : "", project: $("project").value.trim(), options: o,
       mask: o.stages.includes("extract") ? maskDataURL() : null,
+      mask_colmap: o.stages.includes("extract") ? colmapMaskDataURL() : null,
       decoder: state.info && state.info.decoder, plan: planAmounts(),
     });
     state.job = { id: r.id, since: 0 };
@@ -1203,11 +1289,12 @@ async function saveTools() {
 // - event handlers for toolbar, settings, keyboard and log
 function setTool(t) {
   state.tool = t;
-  setSeg(document.querySelector(".toolbar .seg"), t);
+  setSeg($("tool-seg"), t);
   print.dataset.tool = t;
   if (t === "look") cursor.style.display = "none";
 }
-document.querySelectorAll(".toolbar .seg button").forEach((b) => b.addEventListener("click", () => setTool(b.dataset.tool)));
+$("tool-seg").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => setTool(b.dataset.tool)));
+$("layer-seg").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => setLayer(b.dataset.value)));
 $("preset").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
   setSeg($("preset"), b.dataset.value);
   schedulePlan(); saveLocal(); updateNotes();
@@ -1222,7 +1309,7 @@ $("lenses").querySelectorAll("button").forEach((b) => b.addEventListener("click"
 }));
 $("brush").addEventListener("input", (e) => { state.brush = Number(e.target.value); $("brush-out").textContent = e.target.value; });
 $("btn-below").addEventListener("click", () => maskBelow(Number($("below-deg").value) || 45));
-$("btn-clear").addEventListener("click", () => { mctx.clearRect(0, 0, W, H); maskChanged(true); });
+$("btn-clear").addEventListener("click", () => { paintCtx().clearRect(0, 0, W, H); maskChanged(true); });
 $("show-views").addEventListener("change", drawOverlay);
 $("show-grid").addEventListener("change", drawOverlay);
 
@@ -1254,6 +1341,7 @@ $("settings").addEventListener("change", (e) => {
   if (e.target.id === "project") { $("project").dataset.auto = "0"; refreshProject(); }
   if (e.target.id === "lut") loadFrame(state.t);
   if (e.target.id === "match-exposure") state.exposureTouched = true;
+  if (e.target.id === "align-margin") drawMaskView();
   if (e.target.id === "colour") { $("lut-row").hidden = e.target.value !== "custom"; loadFrame(state.t); }
   onOptionsChanged();
 });
@@ -1876,7 +1964,7 @@ $("btn-queue-add").addEventListener("click", async () => {
   try {
     queueState = await api("/api/queue/add", {
       path: state.info.path, project: $("project").value.trim(), options: o, mask: maskDataURL(),
-      decoder: state.info.decoder, plan: planAmounts(),
+      mask_colmap: colmapMaskDataURL(), decoder: state.info.decoder, plan: planAmounts(),
     });
     const e = queueState.entries[queueState.entries.length - 1];
     renderQueue();
@@ -1922,6 +2010,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "b" || e.key === "B") setTool("paint");
   else if (e.key === "e" || e.key === "E") setTool("erase");
   else if (e.key === "v" || e.key === "V") setTool("look");
+  else if ((e.key === "c" || e.key === "C") && state.info) setLayer(state.layer === "colmap" ? "train" : "colmap");
   else if (e.key === "[" || e.key === "]") {
     const v = Math.max(6, Math.min(200, state.brush + (e.key === "]" ? 8 : -8)));
     $("brush").value = v; state.brush = v; $("brush-out").textContent = v;
@@ -2277,6 +2366,9 @@ const HELP = [
   ["#min-keep", "Skip views masked over", [
     "A view that is mostly covered by the mask (for example the one looking straight down at you) adds little and can confuse COLMAP.",
     "Views where more than this share is masked are not written at all."]],
+  ["#align-margin", "Mask margin", [
+    "COLMAP ignores this much more around the mask than the splat does. A mask that misses you by a little then still keeps COLMAP off you, and the trainers lose nothing around it.",
+    "The preview shows the margin as a light cross-hatch with a thin dark line where COLMAP's mask ends. 0 uses the same mask for both. On ordinary videos the margin is as wide as it looks in the preview."]],
   ["#mapper", "Mapper", [
     "How COLMAP works out where every picture was taken.",
     "<b>Global:</b> solves all poses at once. Fast, and the right choice for most walks. <b>Incremental:</b> adds pictures one by one. Slower, but often gets further when the global mapper places too few images."]],
@@ -2384,7 +2476,8 @@ const FOLD_SUM = {
   Frames: () => `${optText("frame-source")} · ${$("fps").value} per second`,
   Picture: () => optText("colour") + ($("match-exposure").checked && document.body.dataset.kind !== "video" ? " · evened out" : ""),
   Views: () => (document.body.dataset.kind === "video" ? "" : `${segText("lenses")} · ${segText("preset")} · `) + `${$("size").value} px`,
-  COLMAP: () => `${optText("mapper")} · ${optText("matcher")}${$("pose-check").checked ? " · pose check" : ""}`,
+  COLMAP: () => `${optText("mapper")} · ${optText("matcher")}${$("pose-check").checked ? " · pose check" : ""}`
+    + (Number($("align-margin").value) ? ` · mask +${Number($("align-margin").value)}°` : ""),
   Training: () => `${optText("trainer")} · ${nf.format(Number($("steps").value) || 0)} steps`,
 };
 function optText(id) {

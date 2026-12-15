@@ -215,19 +215,33 @@ def estimate_units(o, body):
     return u
 
 
+def _margin(body):
+    """- the COLMAP margin in degrees from a plan request, clamped like a run's"""
+    from .pipeline import ALIGN_MARGIN
+    try:
+        return min(20.0, max(0.0, float(body.get("align_margin", ALIGN_MARGIN))))
+    except (TypeError, ValueError):
+        return ALIGN_MARGIN
+
+
 def plan(body):
     """- which views survive the mask, and how many frames and images a run makes
     - computed on 1/15 scale lenses, fast enough to run on every change"""
     info = get_info(body["path"])
     mask = decode_mask(body.get("mask"))
-    from .extract import frame_plan
+    extra = decode_mask(body.get("mask_colmap"))
+    margin = _margin(body)
+    from .extract import align_mask, frame_plan
+    eq_align = align_mask(mask, extra) if extra is not None else None
     if info.kind == "video":
         from .extract import PlainView
-        keep = PlainView(info, 512, mask).keep_fraction
+        pv = PlainView(info, 512, mask, eq_align, margin)
+        keep = pv.keep_fraction
         x0, y0, bw, bh = g.fit_box(info.width, info.height, PREVIEW_W, PREVIEW_H)
         used = int(keep >= float(body.get("min_keep", 0.3)))
         fplan = frame_plan(info, body)
         return {"views": [{"name": "cam", "lens": 0, "keep": round(keep, 3), "used": bool(used),
+                           "keep_colmap": round(pv.align_keep_fraction, 3),
                            "points": [[x0, y0], [x0 + bw, y0], [x0 + bw, y0 + bh], [x0, y0 + bh]]}],
                 "frames": fplan["count"], "images": fplan["count"] * used, "used": used,
                 "pairs": match_estimate([None] * used, fplan["count"], video=True),
@@ -239,8 +253,9 @@ def plan(body):
     min_keep = float(body.get("min_keep", 0.3))
     for v in views:
         lens = info.lenses[v.lens]
-        vm = g.ViewMaps(v, g.scaled_lens(lens, 1 / 15), g.theta_max(lens), mask)
-        out.append({"name": v.name, "keep": round(vm.keep_fraction, 3), "used": vm.keep_fraction >= min_keep})
+        vm = g.ViewMaps(v, g.scaled_lens(lens, 1 / 15), g.theta_max(lens), mask, eq_align, margin)
+        out.append({"name": v.name, "keep": round(vm.keep_fraction, 3), "used": vm.keep_fraction >= min_keep,
+                    "keep_colmap": round(vm.align_keep_fraction, 3)})
     outlines = g.view_outlines(views, PREVIEW_W, PREVIEW_H)
     for o, v in zip(outlines, out):
         o.update(v)
@@ -569,9 +584,11 @@ class Handler(BaseHTTPRequestHandler):
                     info = get_info(b["path"])
                     opts = check_options({**(b.get("options") or {}), "stages": runqueue.STAGES},
                                          info.duration, info.fps)
-                    mask_png = None
+                    mask_png, extra_png = None, None
                     if b.get("mask") and decode_mask(b["mask"]) is not None:
                         mask_png = base64.b64decode(str(b["mask"]).split(",", 1)[-1])
+                    if b.get("mask_colmap") and decode_mask(b["mask_colmap"]) is not None:
+                        extra_png = base64.b64decode(str(b["mask_colmap"]).split(",", 1)[-1])
                     try:
                         units = estimate_units(opts, b) if b.get("plan") else None
                     except (ValueError, TypeError, KeyError):
@@ -581,7 +598,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Choose a project folder (a full path).")
                     start, end = opts.get("start") or 0, opts.get("end") or info.duration
                     label = f"{Path(info.path).name} · {_clock(start)}–{_clock(end)}"
-                    runqueue.add(info.path, project, opts, mask_png, units, label)
+                    runqueue.add(info.path, project, opts, mask_png, units, label, extra_png)
                 elif what == "remove":
                     runqueue.remove(str(b.get("id", "")))
                 elif what == "clear":
@@ -627,12 +644,13 @@ class Handler(BaseHTTPRequestHandler):
                 if "extract" in opts["stages"] and not info:
                     raise ValueError("Open a recording first.")
                 mask = decode_mask(b.get("mask"))
+                extra = decode_mask(b.get("mask_colmap"))
                 try:
                     units = estimate_units(opts, b) if b.get("plan") else None
                 except (ValueError, TypeError, KeyError):
                     units = None   # no time left shown; the run itself does not need it
                 job = start_job(info.path if info else "", Path(str(b.get("project") or "")).expanduser(), opts, mask,
-                                units)
+                                units, extra)
                 return self._send(200, {"id": job.id})
             if u.path == "/api/cancel":
                 job = JOBS.get(b.get("id", ""))

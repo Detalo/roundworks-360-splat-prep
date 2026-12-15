@@ -2,6 +2,32 @@
 
 Notable changes to Roundworks. The version number is shown at the bottom right of the app.
 
+## 1.6.0-beta.1 – pre-release
+
+**Mask**
+- **Two masks: one for the splat, a wider one for COLMAP.** COLMAP only needs to stay off what moves
+  with the camera; the trainers should lose as little of the picture as possible. The mask is now
+  written twice. The trainers get the painted mask, as before. COLMAP gets it grown by a margin, plus
+  whatever is painted for COLMAP only, and the images are no longer blacked out there.
+- **Mask margin** (new under **COLMAP**, `--colmap-margin`, 3° by default, 0 = one mask as before):
+  how much more COLMAP ignores around the mask. A mask that misses you by a little still keeps
+  COLMAP off you, and the trainers lose nothing around it. Measured in each view, so it is the same
+  angle everywhere.
+- **Paint for COLMAP only.** The mask tools have a second layer, **COLMAP only** (switch with
+  **C**): sky, water, trees in the wind, a busy road. COLMAP finds no points there, the splat still
+  gets these areas. It shows as a light cross-hatch with a thin dark line where COLMAP's mask ends,
+  the margin included; the mask stays dark with its red rim. Each layer is saved per recording,
+  and **Clear mask** clears the layer you paint on. *Mask below* and *Auto mask* go into the mask.
+  Command line: `--mask-colmap` (an equirectangular PNG, white = keep).
+- The view chips say how much of each view COLMAP keeps when that differs, and the log says how much
+  of the views the trainers and COLMAP see. A view is still skipped only by the mask, never by the
+  COLMAP-only layer. Sharpness and lens matching use COLMAP's mask.
+- On a 20 s stretch of a park walk (mask below 45°, the tree tops painted for COLMAP only), all
+  220 images were registered with and without the second mask (16,950 against 16,904 points). The
+  training masks stayed byte for byte the same. The images changed a little, because sharpness and
+  lens matching now look inside COLMAP's mask: the back lens's correction moved by up to 6 % on a
+  few frames, and one frame added in a turn was taken 0.23 s later.
+
 ## 1.5.0 – 2026-12-09
 
 **Easier to use**

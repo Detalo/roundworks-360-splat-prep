@@ -173,6 +173,30 @@ mask[:, :1024] = 0            # the letterboxed preview's left half is masked
 half = tex.copy()
 half[:, :320] = smeared[:, :320]
 check("frames: masked part does not count", abs(Sharpness(vinfo, mask)(half) / Sharpness(vinfo, mask)(tex) - 1) < 0.05)
+# two masks: the trainers get the painted one; COLMAP's is grown by the margin and adds the COLMAP-only areas
+from osv2splat import geometry as _g  # noqa: E402
+from osv2splat.extract import PlainView, align_mask  # noqa: E402
+
+_lens = types.SimpleNamespace(width=1000, height=1000, fx=320.0, fy=320.0, cx=500.0, cy=500.0, k=[0, 0, 0, 0])
+_view = _g.View("L0_C", 0, 0.0, 0.0, 90.0, 256)
+_paint = np.full((1024, 2048), 255, np.uint8)
+_paint[600:, :] = 0                        # below about 15° under the horizon
+_sky = np.full((1024, 2048), 255, np.uint8)
+_sky[:300, :] = 0                          # sky, for COLMAP only
+_tm = _g.theta_max(_lens)
+_plain = _g.ViewMaps(_view, _lens, _tm, _paint)
+_wide = _g.ViewMaps(_view, _lens, _tm, _paint, align_mask(_paint, _sky), 3.0)
+_row = lambda m: 128 + int(np.argmax(m[128:, 128] == 0))   # noqa: E731 - first masked row below the centre
+check("masks: without a margin or COLMAP-only areas both are the same", _plain.align_mask is _plain.mask)
+check("masks: training mask unchanged by the COLMAP settings", np.array_equal(_wide.mask, _plain.mask))
+_shift = _row(_plain.mask) - _row(_wide.align_mask)
+_want = _g.margin_px(_view.focal, 3.0)
+check("masks: COLMAP's mask grown by the margin", abs(_shift - _want) <= 3, f"{_shift} px, want {_want}")
+check("masks: sky masked for COLMAP only", _wide.align_mask[:5, 128].max() == 0 and _wide.mask[:5, 128].min() == 255)
+_pv = PlainView(vinfo, 640, _paint, None, 3.0)
+check("masks: plain video gets a margin too", (_pv.align_mask == 0).sum() > (_pv.mask == 0).sum())
+check("masks: a smaller COLMAP-only mask is scaled to the painted one",
+      align_mask(_paint, cv2.resize(_sky, (1024, 512), interpolation=cv2.INTER_NEAREST)).shape == _paint.shape)
 from osv2splat.extract import _levels, level_commands  # noqa: E402
 cmds = level_commands(0, [0.0, 1.0, 2.0, 3.0], [(0.1,) * 3, (0.1,) * 3, (-0.05, 0.1, 0.1), (-0.05, 0.1, 0.1)])
 check("exposure before the LUT: a command only where an offset changes, halfway between frames, per channel",
@@ -416,6 +440,11 @@ with tempfile.TemporaryDirectory() as tmp:
     check("queue: every entry gets its own folder",
           [Path(e["project"]).name for e in (a, b, c)] == ["p", "p_2", "used_2"])
     check("queue: only Frames and COLMAP", a["options"]["stages"] == ["extract", "colmap"])
+    d = runqueue.add("x.OSV", Path(tmp, "q"), {}, b"mask", None, "d", b"colmap")
+    check("queue: COLMAP-only mask kept beside the mask",
+          d.get("mask_colmap") and (runqueue.MASK_DIR / f"{d['id']}_colmap.png").read_bytes() == b"colmap")
+    runqueue.remove(d["id"])
+    check("queue: removing an entry drops both masks", not any(runqueue.MASK_DIR.glob(f"{d['id']}*")))
 
 # 7. the server starts and answers
 env = dict(os.environ, OSV2SPLAT_NO_BROWSER="1", OSV2SPLAT_PORT="8890", PYTHONUNBUFFERED="1",

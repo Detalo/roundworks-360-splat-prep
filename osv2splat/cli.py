@@ -45,6 +45,11 @@ def main(argv=None):
                          "custom = own LUT (--lut)")
     ap.add_argument("--lut", default="", help="Own .cube LUT (implies --colour custom)")
     ap.add_argument("--mask", default="", help="Equirectangular mask PNG (white = keep)")
+    ap.add_argument("--mask-colmap", default="",
+                    help="Equirectangular mask PNG for COLMAP only (white = keep): sky, water, trees in the wind; "
+                         "the trainers still see these areas")
+    ap.add_argument("--colmap-margin", type=float, default=None,
+                    help="Grow the mask by this many degrees for COLMAP only (default 3; 0 = same mask)")
     ap.add_argument("--mask-bottom", type=float, default=0, help="Ignore everything more than N degrees below the horizon")
     ap.add_argument("--mapper", default="global", choices=["global", "incremental"])
     ap.add_argument("--matcher", default="sequential", choices=["sequential", "loop", "exhaustive"],
@@ -66,6 +71,7 @@ def main(argv=None):
         mask = imread(a.mask, cv2.IMREAD_GRAYSCALE)
     elif a.mask_bottom:
         mask = bottom_mask(a.mask_bottom)
+    extra = imread(a.mask_colmap, cv2.IMREAD_GRAYSCALE) if a.mask_colmap else None
     colour = a.colour
     if colour == "auto" and not a.lut:
         # the Osmo 360 stores its colour profile; anything else keeps the earlier default (DJI LUT)
@@ -80,8 +86,9 @@ def main(argv=None):
             "lut": a.lut, "colour": "custom" if a.lut else colour, "mapper": a.mapper, "matcher": a.matcher, "stages": a.stages.split(","),
             "trainer": a.trainer, "steps": a.steps,
             "match_exposure": not a.no_exposure, "match_lenses": not a.no_lens_match,
-            "pose_check": not a.no_pose_check, "append": a.append}
-    job = start_job(a.osv, a.project, opts, mask)
+            "pose_check": not a.no_pose_check, "append": a.append,
+            **({"align_margin": a.colmap_margin} if a.colmap_margin is not None else {})}
+    job = start_job(a.osv, a.project, opts, mask, None, extra)
     last = ""
     while job.thread.is_alive():
         time.sleep(1)

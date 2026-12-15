@@ -19,7 +19,7 @@ import numpy as np
 
 from . import __version__, timing, trainers
 from .colmap_run import run_colmap
-from .extract import Cancelled, extract
+from .extract import ALIGN_MARGIN, Cancelled, extract
 from .osv import probe
 from .tools import imwrite
 
@@ -28,12 +28,14 @@ STAGES = [("extract", "Frames"), ("colmap", "COLMAP"), ("train", "Training")]
 
 class Job:
     """- one run: stages, progress, log, cancel flag"""
-    def __init__(self, osv_path: str, project: Path, opts: dict, eq_mask: np.ndarray | None, units=None):
+    def __init__(self, osv_path: str, project: Path, opts: dict, eq_mask: np.ndarray | None, units=None,
+                 eq_extra: np.ndarray | None = None):
         self.id = uuid.uuid4().hex[:8]
         self.osv_path = osv_path
         self.project = project
         self.opts = opts
-        self.eq_mask = eq_mask
+        self.eq_mask = eq_mask      # training mask (255 = keep)
+        self.eq_extra = eq_extra    # masked for COLMAP only (255 = keep), or None
         self.cancel = threading.Event()
         self.lock = threading.Lock()
         self.state = {
@@ -106,6 +108,8 @@ class Job:
                 {"source": self.osv_path, "options": self.opts}, indent=1))
             if self.eq_mask is not None:
                 imwrite(self.project / "colmap" / "mask_equirect.png", self.eq_mask)
+            if self.eq_extra is not None:
+                imwrite(self.project / "colmap" / "mask_colmap_only_equirect.png", self.eq_extra)
             info = probe(self.osv_path) if "extract" in self.opts["stages"] else None
             for key, _ in STAGES:
                 if key not in self.opts["stages"]:
@@ -161,7 +165,7 @@ class Job:
     def _do(self, key, info):
         if key == "extract":
             meta = extract(info, self.project, self.opts, self.eq_mask,
-                           self.progress_for("extract"), self.log, self.cancel)
+                           self.progress_for("extract"), self.log, self.cancel, self.eq_extra)
             return {"frames": meta["count"], "views": len(meta["views"]),
                     "images": meta["count"] * len(meta["views"])}
         if key == "colmap":
@@ -215,6 +219,7 @@ def check_options(opts, duration=None, video_fps=None):
     o["candidates"] = _num(o, "candidates", 1, 10, True, 3, "Pick sharpest of")
     o["size"] = _num(o, "size", 256, 4096, True, 1600, "Image size")
     o["min_keep"] = _num(o, "min_keep", 0, 1, default=0.3)
+    o["align_margin"] = _num(o, "align_margin", 0, 20, default=ALIGN_MARGIN, label="Margin for COLMAP")
     o["steps"] = _num(o, "steps", 100, 1_000_000, True, 30000, "Steps")
     o["max_res"] = _num(o, "max_res", 0, 16384, True, 0, "Training resolution")
     dur = duration if duration else 1e9
@@ -249,7 +254,7 @@ def project_is_ours(project: Path) -> bool:
     return (project / "project.json").is_file() or (project / "colmap" / "views.json").is_file()
 
 
-def start_job(osv_path, project, opts, eq_mask, units=None):
+def start_job(osv_path, project, opts, eq_mask, units=None, eq_extra=None):
     """- start a run; refuses foreign folders and a second run at the same time"""
     project = Path(project)
     if not str(project).strip() or not project.is_absolute():
@@ -263,6 +268,6 @@ def start_job(osv_path, project, opts, eq_mask, units=None):
         done = [k for k, j in JOBS.items() if j.state["status"] != "running"]
         for k in done[:max(0, len(done) - KEEP_JOBS + 1)]:
             del JOBS[k]
-        job = Job(osv_path, project, opts, eq_mask, units)
+        job = Job(osv_path, project, opts, eq_mask, units, eq_extra)
         JOBS[job.id] = job
     return job.start()

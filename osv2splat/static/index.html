@@ -24,17 +24,21 @@
 <main class="work">
   <section class="print-area" aria-label="360 preview and mask">
     <div class="toolbar is-off" role="toolbar" aria-label="Mask tools">
-      <div class="seg" role="radiogroup" aria-label="Brush mode">
+      <div class="seg" id="tool-seg" role="radiogroup" aria-label="Brush mode">
         <button type="button" role="radio" aria-checked="true" data-tool="paint" title="Paint area to ignore (B)" disabled>Mask</button>
         <button type="button" role="radio" aria-checked="false" data-tool="erase" title="Erase mask (E)" disabled>Erase</button>
         <button type="button" role="radio" aria-checked="false" data-tool="look" title="Only look, no painting (V)" disabled>Look</button>
+      </div>
+      <div class="seg seg-layer" id="layer-seg" role="radiogroup" aria-label="What the mask is for">
+        <button type="button" role="radio" aria-checked="true" data-value="train" title="Mask for the splat and COLMAP: you, the stick, anything that moves with the camera (C switches)" disabled>Splat + COLMAP</button>
+        <button type="button" role="radio" aria-checked="false" data-value="colmap" title="Mask for COLMAP only: sky, water, trees in the wind. The splat still gets these areas (C switches)" disabled>COLMAP only</button>
       </div>
       <label class="inline">Brush <input type="range" id="brush" min="6" max="200" value="48" aria-label="Brush size" disabled><output id="brush-out" class="num">48</output></label>
       <span class="sep" aria-hidden="true"></span>
       <label class="inline osv-only">Below horizon <input type="number" id="below-deg" class="num w-num" min="0" max="89" value="45" step="1" disabled><span class="unit">°</span></label>
       <button type="button" class="btn btn-sm osv-only" id="btn-below" disabled>Mask below</button>
       <button type="button" class="btn btn-sm osv-only" id="btn-automask" disabled title="Experimental: finds what moves with the camera (you, the stick) and adds it to the mask. Often misses parts; check it and paint or erase.">Auto mask <span class="tag">experimental</span></button>
-      <button type="button" class="btn btn-sm" id="btn-clear" disabled>Clear mask</button>
+      <button type="button" class="btn btn-sm" id="btn-clear" disabled title="Clears the layer you paint on">Clear mask</button>
       <span class="sep" aria-hidden="true"></span>
       <label class="check"><input type="checkbox" id="show-views" checked disabled> Views</label>
       <label class="check osv-only"><input type="checkbox" id="show-grid" disabled> Grid</label>
@@ -202,6 +206,7 @@
           <label class="field">Compute on
             <select id="colmap-device"><option value="auto" selected>GPU if usable</option><option value="cpu">CPU only</option></select>
           </label>
+          <label class="field">Mask margin <span class="pathrow"><input type="number" id="align-margin" class="num" min="0" max="20" step="1" value="3"><span class="unit">°</span></span></label>
         </div>
         <div class="checks">
           <label class="check"><input type="checkbox" id="pose-check" checked> Check camera poses and points</label>

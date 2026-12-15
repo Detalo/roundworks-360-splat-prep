@@ -9,7 +9,7 @@ Background for anyone who wants to know exactly what Roundworks does. For gettin
 ```
 
 1. **Reads the OSV directly.** An OSV is an MP4 with two HEVC fisheye tracks (one per lens) and DJI metadata tracks. The metadata holds each lens's factory calibration, which the tool uses. You don't need to calibrate or stitch anything.
-2. **Mask.** Paint over yourself (and anything else that moves with the camera) on the stitched 360° preview. One mask applies to every frame.
+2. **Mask.** Paint over yourself (and anything else that moves with the camera) on the stitched 360° preview. One mask applies to every frame. COLMAP gets a wider one: see [Two masks](#two-masks).
 3. **Frames.** Takes the camera's keyframes (or samples N frames per second) and avoids motion blur: a keyframe clearly more blurred than its neighbours, or one the camera's turning blurs by more than 1.5 px, is swapped for a sharper frame near it; with every frame decoded, the sharpest of every few candidates is kept.
 4. **Views.** Reprojects each lens into several undistorted pinhole views (Light: 3, Standard: 5, Dense: 9 per lens). Views that are mostly masked are skipped.
 5. **COLMAP.** Extracts features (respecting the mask), registers all views of one frame as a rigid **camera rig**, matches only views that look in similar directions, and solves poses with the global (or incremental) mapper. The largest model is checked for frames off the camera path (see [Pose check](#pose-check)) and written to `sparse/0`.
@@ -111,7 +111,8 @@ Use a full path to a new folder, an empty one, or one this tool made before (it 
   sparse/0/                         COLMAP model: cameras, images, points3D, rigs, frames (.bin)
   images_removed/                   frames the pose check took out, with removed_frames.txt (only if any)
   points3D.ply                      sparse point cloud for a quick look
-  colmap/                           database, rig.json, pairs.txt, image_list.txt, COLMAP masks, views.json
+  colmap/                           database, rig.json, pairs.txt, image_list.txt, views.json
+  colmap/masks/<view>/…jpg.png      COLMAP's masks: wider than the training masks (see Two masks)
   splat/                            trainer output (Brush saves halfway and at the end)
   timings.txt                       how long each step of the last run took, with the computer (see Time estimates)
   colmap/timings.json               the same with every amount, for the estimates
@@ -194,6 +195,16 @@ For projects made before the check existed:
 .venv/bin/python -m osv2splat.posecheck <project> --dry-run  # only report
 ```
 
+
+## Two masks
+
+The trainers and COLMAP get different masks. **The trainers** get the painted mask: those pixels are black in the images and ignored in training. **COLMAP** gets a wider one, `colmap/masks/`: the painted mask grown by **COLMAP → Mask margin** (3° by default), plus whatever is painted on the **COLMAP only** layer. The images are not blacked out there, so the splat keeps that part of the picture.
+
+The point: COLMAP must never take a point on you or the stick, or the poses go off; the splat should lose as little as possible. A generous mask for COLMAP and a tight one for training gives both. The margin catches a mask that misses you by a little. The COLMAP-only layer is for what is part of the scene but moves or has no fixed points: sky and clouds, water, trees in the wind, traffic.
+
+In the mask tools, **Splat + COLMAP | COLMAP only** chooses the layer you paint on (**C** switches). The mask shows dark with a red rim; what only COLMAP ignores, the margin included, shows as a light cross-hatch with a thin dark line where COLMAP's mask ends. Each layer is saved per recording. **Clear mask** clears the layer you paint on; *Mask below* and *Auto mask* always go into the mask. The margin is measured in each pinhole view (exact angle everywhere); the preview draws it in the 360° picture, where it is exact at the horizon and too narrow sideways towards the poles. On ordinary videos the margin is as wide as it looks in the preview.
+
+A view is skipped (*Skip views masked over*) only by the mask, so painting for COLMAP only never removes a view; the view chips show the COLMAP share in their tooltip when it differs. Sharpness and lens matching measure inside COLMAP's mask. Margin 0 with nothing painted for COLMAP only gives one mask for both, as before 1.6. Command line: `--colmap-margin DEG` and `--mask-colmap mask.png` (equirectangular, white = keep). The equirectangular masks are kept as `colmap/mask_equirect.png` and `colmap/mask_colmap_only_equirect.png`.
 
 ## Auto mask
 
